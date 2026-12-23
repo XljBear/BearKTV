@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#000000" />
+    <title>HomeKTV TV</title>
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+      #tv-video { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+      #tv-lyric { position: fixed; left: 6%; right: 6%; bottom: 8%; text-align: center; color: #fff;
+        font-size: 36px; line-height: 1.5; text-shadow: 0 2px 12px rgba(0,0,0,.9); pointer-events: none; display: none; }
+      #tv-qr-box { position: fixed; top: 12px; right: 16px; z-index: 13; padding: 6px;
+        background: rgba(255,255,255,.72); border-radius: 8px; text-align: center;
+        opacity: .58; box-shadow: 0 1px 6px rgba(0,0,0,.18); pointer-events: none; display: none; }
+      #tv-qr { display: block; width: 88px; height: 88px; }
+      .tv-qr-tip { color: #241705; font-size: 11px; font-weight: 600; margin-top: 3px; }
+      @media (min-width: 1600px) {
+        #tv-qr-box { top: 16px; }
+        #tv-qr { width: 112px; height: 112px; }
+        .tv-qr-tip { font-size: 12px; }
+      }
+      /* KTV 悬浮滚动文字：无背景，白字黑描边，两侧半透明渐入渐出 */
+      #tv-ticker { position: fixed; top: 10px; left: 0; right: 132px; height: 48px; z-index: 12;
+        overflow: hidden; pointer-events: none; display: none; opacity: 0;
+        -webkit-transition: opacity .6s ease; transition: opacity .6s ease;
+        -webkit-mask-image: -webkit-linear-gradient(90deg, transparent 0%, #000 12%, #000 76%, transparent 100%);
+        -webkit-mask-box-image: linear-gradient(90deg, transparent, #000 12%, #000 76%, transparent);
+        mask-image: linear-gradient(90deg, transparent 0%, #000 12%, #000 76%, transparent); }
+      #tv-ticker.show { opacity: 1; }
+      #tv-ticker-track { position: absolute; left: 0; top: 0; height: 48px; line-height: 48px;
+        white-space: nowrap; font-size: 28px; font-weight: 900; letter-spacing: 1px;
+        color: #ffffff;
+        -webkit-text-stroke: 1px rgba(0,0,0,.8);
+        text-shadow: -1px -1px 0 rgba(0,0,0,.55), 1px -1px 0 rgba(0,0,0,.55),
+          -1px 1px 0 rgba(0,0,0,.55), 1px 1px 0 rgba(0,0,0,.55),
+          0 2px 5px rgba(0,0,0,.55);
+        -webkit-transform: translateX(100vw); transform: translateX(100vw); }
+      #tv-ticker-track.run {
+        -webkit-animation-name: tv-ticker-scroll; animation-name: tv-ticker-scroll;
+        -webkit-animation-timing-function: linear; animation-timing-function: linear;
+        -webkit-animation-fill-mode: forwards; animation-fill-mode: forwards;
+      }
+      @-webkit-keyframes tv-ticker-scroll {
+        from { -webkit-transform: translateX(100vw); }
+        to { -webkit-transform: translateX(-100%); }
+      }
+      @keyframes tv-ticker-scroll {
+        from { transform: translateX(100vw); }
+        to { transform: translateX(-100%); }
+      }
+      @media (min-width: 1600px) {
+        #tv-ticker { top: 14px; right: 164px; height: 60px; }
+        #tv-ticker-track { height: 60px; line-height: 60px; font-size: 36px; }
+      }
+      /* 切歌信息卡：左下角电视节目式上屏，5 秒后滑出淡出 */
+      #tv-song-card { position: fixed; left: 36px; bottom: 56px; z-index: 11; display: none;
+        pointer-events: none; align-items: center; gap: 18px; padding: 14px 32px 14px 16px;
+        border-left: 4px solid #f5c46b; border-radius: 0 14px 14px 0;
+        background: linear-gradient(100deg, rgba(8,14,30,.84), rgba(16,28,56,.58), rgba(16,28,56,0));
+        box-shadow: 0 10px 34px rgba(0,0,0,.45), -4px 0 18px rgba(245,196,107,.16);
+        -webkit-opacity: 0; opacity: 0; }
+      #tv-song-card.in {
+        -webkit-animation: tv-card-in .55s cubic-bezier(.2,.8,.2,1) forwards;
+        animation: tv-card-in .55s cubic-bezier(.2,.8,.2,1) forwards; }
+      #tv-song-card.out {
+        -webkit-animation: tv-card-out .55s ease-in forwards;
+        animation: tv-card-out .55s ease-in forwards; }
+      @-webkit-keyframes tv-card-in {
+        from { -webkit-opacity: 0; -webkit-transform: translateX(-64px) scale(.96); }
+        to { -webkit-opacity: 1; -webkit-transform: translateX(0) scale(1); }
+      }
+      @keyframes tv-card-in {
+        from { opacity: 0; transform: translateX(-64px) scale(.96); }
+        to { opacity: 1; transform: translateX(0) scale(1); }
+      }
+      @-webkit-keyframes tv-card-out {
+        from { -webkit-opacity: 1; -webkit-transform: translateX(0); }
+        to { -webkit-opacity: 0; -webkit-transform: translateX(-48px); }
+      }
+      @keyframes tv-card-out {
+        from { opacity: 1; transform: translateX(0); }
+        to { opacity: 0; transform: translateX(-48px); }
+      }
+      .tv-song-avatar { width: 66px; height: 66px; border-radius: 50%; flex-shrink: 0;
+        overflow: hidden; border: 2px solid rgba(245,196,107,.85); background: rgba(245,196,107,.14);
+        box-shadow: 0 0 14px rgba(245,196,107,.25);
+        display: -webkit-box; display: flex; -webkit-box-align: center; -webkit-align-items: center;
+        align-items: center; -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; }
+      .tv-song-avatar img { display: none; width: 100%; height: 100%; }
+      .tv-song-avatar span { font-size: 30px; font-weight: 800; color: #f5c46b; }
+      .tv-song-kicker { font-size: 12px; font-weight: 700; letter-spacing: 2px; color: #f5c46b;
+        text-shadow: 0 1px 4px rgba(0,0,0,.8); }
+      .tv-song-title { font-size: 32px; font-weight: 800; line-height: 1.25; color: #fff;
+        text-shadow: 0 2px 8px rgba(0,0,0,.9); margin-top: 2px; max-width: 46vw;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tv-song-artist { font-size: 17px; color: #dfe7ff; margin-top: 2px;
+        text-shadow: 0 1px 6px rgba(0,0,0,.85); max-width: 44vw;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tv-song-singer { display: none; align-items: center; gap: 7px; margin-top: 7px;
+        font-size: 14px; color: #f5c46b; text-shadow: 0 1px 6px rgba(0,0,0,.85);
+        max-width: 44vw; white-space: nowrap; overflow: hidden; }
+      .tv-song-singer img { display: none; width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+        border: 1px solid rgba(245,196,107,.75); }
+      .tv-song-singer b { font-weight: 700; color: #ffe9b8; }
+      @media (min-width: 1600px) {
+        #tv-song-card { left: 56px; bottom: 80px; gap: 22px; padding: 18px 44px 18px 20px; }
+        .tv-song-avatar { width: 86px; height: 86px; }
+        .tv-song-avatar span { font-size: 38px; }
+        .tv-song-kicker { font-size: 14px; }
+        .tv-song-title { font-size: 42px; }
+        .tv-song-artist { font-size: 22px; }
+        .tv-song-singer { font-size: 17px; }
+        .tv-song-singer img { width: 26px; height: 26px; }
+      }
+      /* 右上角下一首预告 */
+      #tv-upcoming { position: fixed; top: 132px; right: 22px; z-index: 11; display: none;
+        pointer-events: none; align-items: center; gap: 13px; padding: 12px 20px 12px 14px;
+        border-right: 4px solid #4de3d0; border-radius: 14px 0 0 14px;
+        background: linear-gradient(260deg, rgba(8,14,30,.86), rgba(16,30,56,.58), rgba(16,30,56,0));
+        box-shadow: 0 10px 30px rgba(0,0,0,.42), 4px 0 18px rgba(77,227,208,.16);
+        -webkit-opacity: 0; opacity: 0; }
+      #tv-upcoming.in { -webkit-animation: tv-upcoming-in .5s cubic-bezier(.2,.8,.2,1) forwards;
+        animation: tv-upcoming-in .5s cubic-bezier(.2,.8,.2,1) forwards; }
+      #tv-upcoming.out { -webkit-animation: tv-upcoming-out .5s ease-in forwards;
+        animation: tv-upcoming-out .5s ease-in forwards; }
+      @-webkit-keyframes tv-upcoming-in {
+        from { -webkit-opacity: 0; -webkit-transform: translateX(56px); }
+        to { -webkit-opacity: 1; -webkit-transform: translateX(0); }
+      }
+      @keyframes tv-upcoming-in {
+        from { opacity: 0; transform: translateX(56px); }
+        to { opacity: 1; transform: translateX(0); }
+      }
+      @-webkit-keyframes tv-upcoming-out {
+        from { -webkit-opacity: 1; -webkit-transform: translateX(0); }
+        to { -webkit-opacity: 0; -webkit-transform: translateX(40px); }
+      }
+      @keyframes tv-upcoming-out {
+        from { opacity: 1; transform: translateX(0); }
+        to { opacity: 0; transform: translateX(40px); }
+      }
+      #tv-upcoming .tv-song-avatar { width: 52px; height: 52px; }
+      #tv-upcoming .tv-song-avatar span { font-size: 24px; }
+      .tv-upcoming-kicker { font-size: 11px; font-weight: 700; letter-spacing: 2px; color: #4de3d0;
+        text-shadow: 0 1px 4px rgba(0,0,0,.8); }
+      .tv-upcoming-title { font-size: 24px; font-weight: 800; color: #fff; line-height: 1.25; margin-top: 2px;
+        text-shadow: 0 2px 8px rgba(0,0,0,.9); max-width: 30vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tv-upcoming-artist { font-size: 14px; color: #dfe7ff; margin-top: 2px;
+        text-shadow: 0 1px 6px rgba(0,0,0,.85); max-width: 30vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tv-upcoming-singer { display: none; align-items: center; gap: 6px; margin-top: 5px;
+        font-size: 12px; color: #4de3d0; text-shadow: 0 1px 6px rgba(0,0,0,.85);
+        max-width: 30vw; white-space: nowrap; overflow: hidden; }
+      .tv-upcoming-singer img { display: none; width: 18px; height: 18px; border-radius: 50%; flex-shrink: 0;
+        border: 1px solid rgba(77,227,208,.75); }
+      .tv-upcoming-singer b { font-weight: 700; color: #c6fff6; }
+      @media (min-width: 1600px) {
+        #tv-upcoming { top: 158px; right: 30px; }
+        #tv-upcoming .tv-song-avatar { width: 66px; height: 66px; }
+        .tv-upcoming-kicker { font-size: 13px; }
+        .tv-upcoming-title { font-size: 30px; }
+        .tv-upcoming-artist { font-size: 17px; }
+        .tv-upcoming-singer { font-size: 15px; }
+        .tv-upcoming-singer img { width: 22px; height: 22px; }
+      }
+      /* 无下一首曲目提醒 */
+      #tv-no-songs { position: fixed; left: 50%; top: 36%; z-index: 12; display: none;
+        pointer-events: none; text-align: center; padding: 24px 44px;
+        border: 2px solid rgba(245,196,107,.65); border-radius: 18px;
+        background: rgba(8,14,30,.82); box-shadow: 0 14px 44px rgba(0,0,0,.55);
+        -webkit-opacity: 0; opacity: 0; }
+      #tv-no-songs.in { -webkit-animation: tv-nosong-in .5s ease-out forwards;
+        animation: tv-nosong-in .5s ease-out forwards; }
+      #tv-no-songs.out { -webkit-animation: tv-nosong-out .5s ease-in forwards;
+        animation: tv-nosong-out .5s ease-in forwards; }
+      @-webkit-keyframes tv-nosong-in {
+        from { -webkit-opacity: 0; -webkit-transform: translate(-50%, -50%) scale(.88); }
+        to { -webkit-opacity: 1; -webkit-transform: translate(-50%, -50%) scale(1); }
+      }
+      @keyframes tv-nosong-in {
+        from { opacity: 0; transform: translate(-50%, -50%) scale(.88); }
+        to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+      }
+      @-webkit-keyframes tv-nosong-out {
+        from { -webkit-opacity: 1; -webkit-transform: translate(-50%, -50%) scale(1); }
+        to { -webkit-opacity: 0; -webkit-transform: translate(-50%, -50%) scale(.94); }
+      }
+      @keyframes tv-nosong-out {
+        from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+        to { opacity: 0; transform: translate(-50%, -50%) scale(.94); }
+      }
+      .tv-nosong-title { font-size: 32px; font-weight: 800; color: #ffe9b8;
+        text-shadow: 0 2px 10px rgba(0,0,0,.9); }
+      .tv-nosong-sub { font-size: 18px; color: #dfe7ff; margin-top: 8px; }
+      @media (min-width: 1600px) {
+        .tv-nosong-title { font-size: 42px; }
+        .tv-nosong-sub { font-size: 22px; }
+      }
+      /* 互动弹幕：用户昵称 + 弹幕内容横穿画面，多条自动分轨 */
+      #tv-danmaku-layer { position: fixed; left: 0; right: 0; top: 15%; height: 40%; z-index: 14;
+        pointer-events: none; overflow: hidden; }
+      .tv-danmaku { position: absolute; left: 0; display: flex; align-items: center; gap: 9px;
+        white-space: nowrap; padding: 8px 18px 8px 9px; border-radius: 999px;
+        background: rgba(10,16,34,.74); border: 1px solid rgba(245,196,107,.55);
+        box-shadow: 0 6px 22px rgba(0,0,0,.45);
+        font-size: 22px; font-weight: 700; color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.9);
+        -webkit-transform: translateX(100vw); transform: translateX(100vw); }
+      .tv-danmaku img { display: none; width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+        border: 1px solid rgba(245,196,107,.8); }
+      .tv-danmaku .who { color: #f5c46b; font-weight: 800; }
+      .tv-danmaku .msg { color: #ffffff; }
+      .tv-danmaku.run { -webkit-animation-name: tv-danmaku-fly; animation-name: tv-danmaku-fly;
+        -webkit-animation-timing-function: linear; animation-timing-function: linear;
+        -webkit-animation-fill-mode: forwards; animation-fill-mode: forwards; }
+      @-webkit-keyframes tv-danmaku-fly {
+        from { -webkit-transform: translateX(100vw); }
+        to { -webkit-transform: translateX(-100%); }
+      }
+      @keyframes tv-danmaku-fly {
+        from { transform: translateX(100vw); }
+        to { transform: translateX(-100%); }
+      }
+      @media (min-width: 1600px) {
+        .tv-danmaku { font-size: 28px; padding: 10px 24px 10px 12px; }
+        .tv-danmaku img { width: 38px; height: 38px; }
+      }
+    </style>
+  </head>
+  <body>
+    <video id="tv-video" playsinline autoplay webkit-playsinline x5-video-player-type="h5" x5-video-player-fullscreen="true"></video>
+    <div id="tv-lyric"></div>
+    <div id="tv-ticker"><div id="tv-ticker-track"></div></div>
+    <div id="tv-song-card">
+      <div class="tv-song-avatar" id="tv-song-avatar"><img id="tv-song-avatar-img" alt="" /><span id="tv-song-avatar-text">歌</span></div>
+      <div class="tv-song-meta">
+        <div class="tv-song-kicker">NOW SINGING · 开始演唱</div>
+        <div class="tv-song-title" id="tv-song-title"></div>
+        <div class="tv-song-artist" id="tv-song-artist"></div>
+        <div class="tv-song-singer" id="tv-song-singer"><img id="tv-song-singer-avatar" alt="" /><span>点歌：<b id="tv-song-singer-name"></b></span></div>
+      </div>
+    </div>
+    <div id="tv-upcoming">
+      <div class="tv-song-avatar"><img id="tv-upcoming-avatar-img" alt="" /><span id="tv-upcoming-avatar-text">歌</span></div>
+      <div>
+        <div class="tv-upcoming-kicker">UP NEXT · 下一首</div>
+        <div class="tv-upcoming-title" id="tv-upcoming-title"></div>
+        <div class="tv-upcoming-artist" id="tv-upcoming-artist"></div>
+        <div class="tv-upcoming-singer" id="tv-upcoming-singer"><img id="tv-upcoming-singer-avatar" alt="" /><span>点歌：<b id="tv-upcoming-singer-name"></b></span></div>
+      </div>
+    </div>
+    <div id="tv-no-songs">
+      <div class="tv-nosong-title">没有更多已点歌曲了</div>
+      <div class="tv-nosong-sub">请扫描右上角二维码继续点歌 ♪</div>
+    </div>
+    <div id="tv-danmaku-layer"></div>
+    <audio id="tv-fx" preload="auto"></audio>
+    <div id="tv-qr-box"><img id="tv-qr" alt="扫码点歌" /><div class="tv-qr-tip">扫码点歌</div></div>
+    <script type="module" src="/src/tv/main.ts"></script>
+  </body>
+</html>

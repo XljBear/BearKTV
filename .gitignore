@@ -1,0 +1,15 @@
+web/node_modules/
+web/dist/
+bin/
+.cache/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/uploads/
+media/*
+!media/.gitkeep
+ads/*
+!ads/.gitkeep
+server/data/*
+server/media/*
+server/ads/*

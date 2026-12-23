@@ -1,0 +1,742 @@
+// 电视大屏播放器：无 Vue 运行时、纯 TS 编译为 ES5，兼容老安卓电视浏览器
+import hlsUrl from 'hls.js/dist/hls.min.js?url'
+import { avatarUrl } from '../shared/profile'
+
+interface PlayData {
+  song_id: number
+  song_md5: string
+  master_url: string
+  role: string
+  volume: number
+  lrc: string
+  duration: number
+  progress?: number
+  paused?: boolean
+  title?: string
+  artists?: { name: string; photo?: string }[]
+  added_by?: string
+  added_by_avatar?: string
+}
+
+const video = document.getElementById('tv-video') as HTMLVideoElement
+const lyricEl = document.getElementById('tv-lyric') as HTMLDivElement
+const qrBox = document.getElementById('tv-qr-box') as HTMLDivElement
+const qrImg = document.getElementById('tv-qr') as HTMLImageElement
+const tickerEl = document.getElementById('tv-ticker') as HTMLDivElement
+const tickerTrack = document.getElementById('tv-ticker-track') as HTMLDivElement
+const songCardEl = document.getElementById('tv-song-card') as HTMLDivElement
+const songAvatarImg = document.getElementById('tv-song-avatar-img') as HTMLImageElement
+const songAvatarText = document.getElementById('tv-song-avatar-text') as HTMLSpanElement
+const songTitleEl = document.getElementById('tv-song-title') as HTMLDivElement
+const songArtistEl = document.getElementById('tv-song-artist') as HTMLDivElement
+const upcomingEl = document.getElementById('tv-upcoming') as HTMLDivElement
+const upcomingTitleEl = document.getElementById('tv-upcoming-title') as HTMLDivElement
+const upcomingArtistEl = document.getElementById('tv-upcoming-artist') as HTMLDivElement
+const upcomingAvatarImg = document.getElementById('tv-upcoming-avatar-img') as HTMLImageElement
+const upcomingAvatarText = document.getElementById('tv-upcoming-avatar-text') as HTMLSpanElement
+const songSingerEl = document.getElementById('tv-song-singer') as HTMLDivElement
+const songSingerImg = document.getElementById('tv-song-singer-avatar') as HTMLImageElement
+const songSingerName = document.getElementById('tv-song-singer-name') as HTMLElement
+const upcomingSingerEl = document.getElementById('tv-upcoming-singer') as HTMLDivElement
+const upcomingSingerImg = document.getElementById('tv-upcoming-singer-avatar') as HTMLImageElement
+const upcomingSingerName = document.getElementById('tv-upcoming-singer-name') as HTMLElement
+const noSongsEl = document.getElementById('tv-no-songs') as HTMLDivElement
+const fxAudio = document.getElementById('tv-fx') as HTMLAudioElement
+const danmakuLayer = document.getElementById('tv-danmaku-layer') as HTMLDivElement
+
+let hls: any = null
+let ws: WebSocket | null = null
+let current: PlayData | null = null
+let desiredVolume = 0.8
+let mutedFallback = false
+let lastReport = 0
+let reconnectTimer: number | null = null
+let pendingPlay: PlayData | null = null
+let lrcLines: { time: number; text: string }[] = []
+let lastLyricIdx = -1
+let adMode = false
+let adList: any[] = []
+let adIndex = 0
+let tickerTimer: number | null = null
+let tickerFadeTimer: number | null = null
+let tickerAnimEnd: (() => void) | null = null
+let tickerBusy = false
+let tickerQueue: { text: string; duration: number }[] = []
+let danmakuLane = 0
+let danmakuChildren: HTMLDivElement[] = []
+let lastUpcomingKey = ''
+
+function loadScript(src: string, cb: () => void): void {
+  const s = document.createElement('script')
+  s.src = src
+  s.onload = cb
+  s.onerror = cb
+  document.head.appendChild(s)
+}
+
+function parseLRC(text: string): void {
+  lrcLines = []
+  lastLyricIdx = -1
+  if (!text) return
+  const lines = text.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const m = /\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\](.*)$/.exec(lines[i].trim())
+    if (m) {
+      const t = parseInt(m[1], 10) * 60 + parseFloat(m[2])
+      lrcLines.push({ time: t, text: m[3].replace(/\[.*?\]/g, '').trim() })
+    }
+  }
+  lrcLines.sort(function (a, b) { return a.time - b.time })
+}
+
+function updateLyric(): void {
+  if (!lrcLines.length || !lyricEl) return
+  const t = video.currentTime || 0
+  let idx = -1
+  for (let i = 0; i < lrcLines.length; i++) {
+    if (lrcLines[i].time <= t) idx = i
+    else break
+  }
+  if (idx !== lastLyricIdx) {
+    lastLyricIdx = idx
+    lyricEl.style.display = idx >= 0 ? 'block' : 'none'
+    lyricEl.textContent = idx >= 0 ? lrcLines[idx].text : ''
+  }
+}
+
+// 大屏按自身实际视频进度主动请求下一首预告，避免时长偏差或状态节流导致漏发
+function checkUpcomingRequest(): void {
+  if (adMode || !current || !ws || ws.readyState !== 1) return
+  if (video.paused || video.ended || !isFinite(video.duration) || video.duration <= 0) return
+  const progress = isFinite(video.currentTime) ? video.currentTime : 0
+  const remain = video.duration - progress
+  if (remain <= 0 || remain > 22) return
+  if (lastUpcomingKey === current.song_md5) return
+  lastUpcomingKey = current.song_md5
+  try {
+    ws.send(JSON.stringify({
+      type: 'upcoming_request',
+      payload: { song_md5: current.song_md5, progress: progress, duration: video.duration }
+    }))
+  } catch (e) { /* ignore */ }
+}
+
+function currentRole(): string {
+  if (!hls || !hls.audioTracks || hls.audioTracks.length < 2) {
+    return current ? current.role : 'original'
+  }
+  return hls.audioTrack === 1 ? 'accompaniment' : 'original'
+}
+
+function report(force: boolean): void {
+  const now = Date.now()
+  if (!force && now - lastReport < 900) return
+  lastReport = now
+  if (!ws || ws.readyState !== 1) return
+  try {
+    ws.send(JSON.stringify({
+      type: 'state',
+      payload: {
+        ad: adMode,
+        playing: !video.paused && !video.ended,
+        paused: video.paused && !video.ended,
+        ended: video.ended,
+        progress: isFinite(video.currentTime) ? video.currentTime : 0,
+        duration: isFinite(video.duration) ? video.duration : (current ? current.duration : 0),
+        volume: video.volume,
+        track_index: adMode ? 0 : (hls && hls.audioTracks && hls.audioTracks.length > 1 ? hls.audioTrack : (current && current.role === 'accompaniment' ? 1 : 0)),
+        role: adMode ? 'original' : currentRole(),
+        song_id: adMode ? 0 : (current ? current.song_id : 0),
+        song_md5: adMode ? '' : (current ? current.song_md5 : '')
+      }
+    }))
+  } catch (e) { /* ignore */ }
+}
+
+// 音轨切换走 HLS alternate audio（hls.audioTrack）：视频流不重载，画面无缝衔接
+function setRole(role: string): void {
+  if (!current) return
+  current.role = role
+  const idx = role === 'accompaniment' ? 1 : 0
+  if (hls && hls.audioTracks && hls.audioTracks.length > idx) {
+    try { hls.audioTrack = idx } catch (e) { /* ignore */ }
+  }
+  report(true)
+}
+
+function tryPlay(): void {
+  const p = video.play()
+  if (p && typeof p.catch === 'function') {
+    p.catch(function () {
+      // 浏览器禁止带声音自动播放时先静音播放，等待任意按键/点击恢复音量
+      mutedFallback = true
+      video.muted = true
+      const p2 = video.play()
+      if (p2 && typeof p2.catch === 'function') p2.catch(function () {})
+    })
+  }
+}
+
+let songCardTimer: number | null = null
+let songCardHideTimer: number | null = null
+let upcomingTimer: number | null = null
+let upcomingHideTimer: number | null = null
+let noSongsTimer: number | null = null
+let noSongsHideTimer: number | null = null
+
+function hideUpcoming(): void {
+  if (upcomingTimer) { clearTimeout(upcomingTimer); upcomingTimer = null }
+  if (upcomingHideTimer) { clearTimeout(upcomingHideTimer); upcomingHideTimer = null }
+  if (upcomingEl) { upcomingEl.className = ''; upcomingEl.style.display = 'none' }
+}
+
+function hideNoSongs(): void {
+  if (noSongsTimer) { clearTimeout(noSongsTimer); noSongsTimer = null }
+  if (noSongsHideTimer) { clearTimeout(noSongsHideTimer); noSongsHideTimer = null }
+  if (noSongsEl) { noSongsEl.className = ''; noSongsEl.style.display = 'none' }
+}
+
+function showNoSongs(): void {
+  if (!noSongsEl) return
+  hideNoSongs()
+  hideUpcoming()
+  noSongsEl.style.display = 'block'
+  void noSongsEl.offsetWidth
+  noSongsEl.className = 'in'
+  noSongsTimer = window.setTimeout(function () {
+    noSongsTimer = null
+    noSongsEl.className = 'out'
+    noSongsHideTimer = window.setTimeout(hideNoSongs, 600)
+  }, 5000)
+}
+
+// 节目卡中展示点歌人形象与昵称（由手机端提供，服务端不做认证）
+function setSinger(box: HTMLDivElement, img: HTMLImageElement, nameEl: HTMLElement,
+  name: string, avatar: string): void {
+  if (!box || !nameEl) return
+  const text = name ? String(name) : ''
+  if (!text) {
+    box.style.display = 'none'
+    return
+  }
+  nameEl.textContent = text
+  if (img) {
+    if (avatar) {
+      img.src = avatarUrl(avatar)
+      img.style.display = 'block'
+    } else {
+      img.style.display = 'none'
+    }
+  }
+  box.style.display = 'inline-flex'
+}
+
+// 一首歌快结束时右上角预告下一首；无下一首则显示「没有更多已点歌曲」提醒
+function showUpcoming(payload: any): void {
+  if (!upcomingEl) return
+  if (!payload || !payload.has_next) { showNoSongs(); return }
+  hideUpcoming()
+  hideNoSongs()
+  upcomingTitleEl.textContent = payload.title || ''
+  const artists = payload.artists || []
+  const names: string[] = []
+  let photo = ''
+  for (let i = 0; i < artists.length; i++) {
+    if (artists[i].name) names.push(artists[i].name)
+    if (!photo && artists[i].photo) photo = artists[i].photo || ''
+  }
+  upcomingArtistEl.textContent = names.length ? names.join(' / ') : '未知歌手'
+  upcomingAvatarText.textContent = names.length ? names[0].slice(0, 1) : '歌'
+  if (photo) {
+    upcomingAvatarImg.onload = function () {
+      upcomingAvatarImg.style.display = 'block'
+      upcomingAvatarText.style.display = 'none'
+    }
+    upcomingAvatarImg.onerror = function () {
+      upcomingAvatarImg.style.display = 'none'
+      upcomingAvatarText.style.display = 'block'
+    }
+    upcomingAvatarImg.src = photo
+  } else {
+    upcomingAvatarImg.style.display = 'none'
+    upcomingAvatarText.style.display = 'block'
+  }
+  setSinger(upcomingSingerEl, upcomingSingerImg, upcomingSingerName, payload.added_by || '', payload.added_by_avatar || '')
+  upcomingEl.style.display = 'flex'
+  void upcomingEl.offsetWidth
+  upcomingEl.className = 'in'
+  upcomingTimer = window.setTimeout(function () {
+    upcomingTimer = null
+    upcomingEl.className = 'out'
+    upcomingHideTimer = window.setTimeout(hideUpcoming, 600)
+  }, 12000)
+}
+
+function hideSongCardDone(): void {
+  if (!songCardEl) return
+  songCardEl.className = ''
+  songCardEl.style.display = 'none'
+  songCardHideTimer = null
+}
+
+// 切歌时左下角上屏歌名、艺人头像与信息，5 秒后滑出淡出
+function showSongCard(data: PlayData): void {
+  if (!songCardEl || !data.title) return
+  if (songCardTimer) { clearTimeout(songCardTimer); songCardTimer = null }
+  if (songCardHideTimer) { clearTimeout(songCardHideTimer); songCardHideTimer = null }
+  songTitleEl.textContent = data.title
+  const artists = data.artists || []
+  const names: string[] = []
+  let photo = ''
+  for (let i = 0; i < artists.length; i++) {
+    if (artists[i].name) names.push(artists[i].name)
+    if (!photo && artists[i].photo) photo = artists[i].photo || ''
+  }
+  songArtistEl.textContent = names.length ? names.join(' / ') : '未知歌手'
+  songAvatarText.textContent = names.length ? names[0].slice(0, 1) : '歌'
+  if (photo) {
+    songAvatarImg.onload = function () {
+      songAvatarImg.style.display = 'block'
+      songAvatarText.style.display = 'none'
+    }
+    songAvatarImg.onerror = function () {
+      songAvatarImg.style.display = 'none'
+      songAvatarText.style.display = 'block'
+    }
+    songAvatarImg.src = photo
+  } else {
+    songAvatarImg.style.display = 'none'
+    songAvatarText.style.display = 'block'
+  }
+  setSinger(songSingerEl, songSingerImg, songSingerName, data.added_by || '', data.added_by_avatar || '')
+  songCardEl.className = ''
+  songCardEl.style.display = 'flex'
+  void songCardEl.offsetWidth
+  songCardEl.className = 'in'
+  songCardTimer = window.setTimeout(function () {
+    songCardTimer = null
+    songCardEl.className = 'out'
+    songCardHideTimer = window.setTimeout(hideSongCardDone, 650)
+  }, 5000)
+}
+
+let fullscreenRequested = false
+function attachFullscreenGesture(): void {
+  // 浏览器不允许网页主动申请自动播放授权；通过首次任意按键/点击激活用户手势，
+  // 解除静音并尝试重新有声播放，同时请求全屏（仅请求一次，播放激活监听持续保留）
+  const unlock = function () {
+    if (mutedFallback) {
+      mutedFallback = false
+      video.muted = false
+      video.volume = desiredVolume
+    }
+    if (!fullscreenRequested) {
+      fullscreenRequested = true
+      const el = document.documentElement as any
+      if (!document.fullscreenElement && el.requestFullscreen) {
+        el.requestFullscreen().catch(function () {})
+      } else if (el.webkitRequestFullscreen) {
+        try { el.webkitRequestFullscreen() } catch (e) { /* ignore */ }
+      }
+    }
+    if (video.paused) tryPlay()
+    report(true)
+  }
+  document.addEventListener('keydown', unlock)
+  document.addEventListener('pointerdown', unlock)
+  video.addEventListener('pointerdown', unlock)
+}
+
+// 进入大屏时按服务端进度跳转，并保持暂停/播放状态一致
+// 老电视浏览器 hls.js 不一定触发 loadedmetadata（或已提前触发），多渠道触发并加兜底确保一定会调用播放
+function applySync(data: PlayData): void {
+  var target = typeof data.progress === 'number' && data.progress > 0 ? data.progress : 0
+  var done = false
+  var events = ['loadedmetadata', 'durationchange', 'canplay']
+  var fallbackTimer: number | null = null
+  var seekAndPlay = function () {
+    if (done) return
+    done = true
+    for (var i = 0; i < events.length; i++) video.removeEventListener(events[i], seekAndPlay)
+    if (fallbackTimer !== null) { clearTimeout(fallbackTimer); fallbackTimer = null }
+    if (target > 0 && isFinite(video.duration) && video.duration > 0) {
+      try { video.currentTime = Math.min(target, Math.max(0, video.duration - 0.2)) } catch (e) { /* ignore */ }
+    }
+    if (data.paused) video.pause()
+    else tryPlay()
+    report(true)
+  }
+  for (var j = 0; j < events.length; j++) video.addEventListener(events[j], seekAndPlay)
+  fallbackTimer = window.setTimeout(seekAndPlay, 1500)
+  if (video.readyState >= 1) seekAndPlay()
+}
+
+function play(data: PlayData, isAd?: boolean): void {
+  if (!data || !data.master_url) return
+  adMode = !!isAd
+  current = data
+  hideUpcoming()
+  hideNoSongs()
+  lastUpcomingKey = ''
+  if (!isAd) showSongCard(data)
+  desiredVolume = typeof data.volume === 'number' ? data.volume : 0.8
+  video.volume = desiredVolume
+  video.muted = false
+  mutedFallback = false
+  parseLRC(data.lrc || '')
+  if (lyricEl) lyricEl.style.display = 'none'
+
+  if (hls) {
+    hls.destroy()
+    hls = null
+  }
+  const HlsCtor = window.Hls
+  if (HlsCtor && HlsCtor.isSupported()) {
+    hls = new HlsCtor({
+      enableWorker: false, // 老安卓电视 WebView 中 worker 兼容性差
+      lowLatencyMode: false,
+      maxBufferLength: 30,
+      backBufferLength: 10
+    })
+    hls.on(HlsCtor.Events.MANIFEST_PARSED, function () {
+      const idx = data.role === 'accompaniment' ? 1 : 0
+      if (hls.audioTracks && hls.audioTracks.length > idx) {
+        hls.audioTrack = idx
+      }
+      applySync(data)
+    })
+    hls.on(HlsCtor.Events.AUDIO_TRACK_SWITCHED, function () { report(true) })
+    hls.on(HlsCtor.Events.ERROR, function (_evt: any, info: any) {
+      if (info && info.fatal) {
+        if (info.type === 'mediaError' && hls.recoverMediaError) hls.recoverMediaError()
+        else if (current) play(current, adMode)
+      }
+    })
+    hls.loadSource(data.master_url)
+    hls.attachMedia(video)
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = data.master_url
+    const once = function () {
+      video.removeEventListener('loadedmetadata', once)
+      applySync(data)
+    }
+    video.addEventListener('loadedmetadata', once)
+  } else {
+    // 不支持 MSE 的老浏览器：直接使用服务端原始文件（若可用）
+    video.src = data.master_url
+    applySync(data)
+  }
+}
+
+function playAdAt(i: number): void {
+  if (!adList.length) {
+    adMode = false
+    return
+  }
+  adIndex = ((i % adList.length) + adList.length) % adList.length
+  const ad = adList[adIndex]
+  play({
+    song_id: 0,
+    song_md5: ad.md5,
+    master_url: ad.master_url,
+    role: 'original',
+    volume: desiredVolume,
+    lrc: '',
+    duration: ad.duration || 0,
+    progress: 0,
+    paused: false
+  }, true)
+}
+
+function playAds(list: any[]): void {
+  adList = list || []
+  if (!adList.length) {
+    adMode = false
+    handleCommand('stop', null)
+    return
+  }
+  playAdAt(0)
+}
+
+function handleCommand(action: string, value: any): void {
+  switch (action) {
+    case 'pause':
+      if (adMode) break
+      video.pause()
+      report(true)
+      break
+    case 'resume':
+      if (adMode) break
+      tryPlay()
+      report(true)
+      break
+    case 'toggle_play':
+      if (adMode) break
+      if (video.paused) tryPlay()
+      else video.pause()
+      report(true)
+      break
+    case 'skip':
+      if (adMode) {
+        playAdAt(adIndex + 1)
+        return
+      }
+      break
+    case 'volume':
+      desiredVolume = Math.max(0, Math.min(1, Number(value) || 0))
+      video.volume = desiredVolume
+      video.muted = desiredVolume <= 0
+      if (fxAudio) { fxAudio.volume = desiredVolume; fxAudio.muted = desiredVolume <= 0 }
+      if (mutedFallback && desiredVolume > 0) { mutedFallback = false; video.muted = false }
+      report(true)
+      break
+    case 'mute':
+      if (value) {
+        video.muted = true
+        if (fxAudio) fxAudio.muted = true
+      } else {
+        video.muted = false
+        if (fxAudio) fxAudio.muted = false
+        if (desiredVolume <= 0) desiredVolume = 0.8
+        video.volume = desiredVolume
+        if (fxAudio) fxAudio.volume = desiredVolume
+      }
+      report(true)
+      break
+    case 'role':
+      if (adMode) break
+      setRole(value === 'accompaniment' ? 'accompaniment' : 'original')
+      break
+    case 'seek':
+      if (adMode) break
+      video.currentTime = Number(value) || 0
+      report(true)
+      break
+    case 'stop':
+      adMode = false
+      adList = []
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+      if (hls) { hls.destroy(); hls = null }
+      current = null
+      report(true)
+      break
+    default:
+      break
+  }
+}
+
+// 顶部 KTV 滚动广告条：文字完整滚出屏幕后淡出，新内容排队等待当前条播完
+function clearTickerListeners(): void {
+  if (tickerAnimEnd && tickerTrack) {
+    tickerTrack.removeEventListener('animationend', tickerAnimEnd)
+    tickerTrack.removeEventListener('webkitAnimationEnd', tickerAnimEnd)
+    tickerAnimEnd = null
+  }
+  if (tickerTimer) { clearTimeout(tickerTimer); tickerTimer = null }
+}
+
+function fadeOutTicker(done: () => void): void {
+  if (!tickerEl || !tickerTrack) { done(); return }
+  if (tickerFadeTimer) { clearTimeout(tickerFadeTimer); tickerFadeTimer = null }
+  tickerEl.className = '' // 触发 0.6s 淡出，此时文字已完全滚出屏幕
+  tickerFadeTimer = window.setTimeout(function () {
+    tickerEl.style.display = 'none'
+    tickerTrack.className = ''
+    tickerTrack.textContent = ''
+    tickerFadeTimer = null
+    done()
+  }, 700)
+}
+
+function pumpTicker(): void {
+  // 画面已无滚动条时释放卡住的忙碌状态，避免新推送白等
+  if (tickerBusy && tickerEl && tickerEl.style.display === 'none') tickerBusy = false
+  if (tickerBusy || tickerQueue.length === 0) return
+  const next = tickerQueue.shift()
+  if (!next) return
+  tickerBusy = true
+  showTicker(next.text, next.duration, function () {
+    tickerBusy = false
+    pumpTicker()
+  })
+}
+
+function enqueueTicker(text: string, duration: number): void {
+  if (!text) return
+  if (tickerQueue.length >= 20) tickerQueue.shift() // 防止极端堆积
+  tickerQueue.push({ text: text, duration: duration })
+  pumpTicker()
+}
+
+function showTicker(text: string, duration: number, done: () => void): void {
+  if (!tickerEl || !tickerTrack) { done(); return }
+  clearTickerListeners()
+  if (tickerFadeTimer) { clearTimeout(tickerFadeTimer); tickerFadeTimer = null }
+  const baseDur = Math.max(10, Math.min(180, Number(duration) || 30))
+  tickerEl.className = ''
+  tickerTrack.className = ''
+  tickerTrack.textContent = text
+  tickerEl.style.display = 'block'
+  // 按「距离 / 时间」换算时长，保证长短字幕滚动速度一致（后台时长决定基准速度）
+  const viewport = window.innerWidth || document.documentElement.clientWidth || 1920
+  const textWidth = tickerTrack.offsetWidth || 600
+  const speed = (viewport + 1200) / baseDur
+  const sec = Math.max(8, Math.min(180, (viewport + textWidth) / speed))
+  ;(tickerTrack.style as any).webkitAnimationDuration = sec + 's'
+  tickerTrack.style.animationDuration = sec + 's'
+  void tickerEl.offsetWidth
+  void tickerTrack.offsetWidth
+  tickerEl.className = 'show'   // 淡入
+  tickerTrack.className = 'run' // 从屏幕右侧外滚到完全离开左侧
+
+  let finished = false
+  const onEnd = function () {
+    if (finished) return
+    finished = true
+    clearTickerListeners()
+    fadeOutTicker(done)
+  }
+  tickerAnimEnd = onEnd
+  tickerTrack.addEventListener('animationend', onEnd)
+  tickerTrack.addEventListener('webkitAnimationEnd', onEnd)
+  // 老电视 WebView 未触发 animationend 时的兜底，留足动画时间
+  tickerTimer = window.setTimeout(onEnd, sec * 1000 + 2000)
+}
+
+// 互动弹幕与音效：不重载 MV，多条弹幕自动分 4 轨飘过
+function removeDanmaku(el: HTMLDivElement): void {
+  let finished = false
+  const cleanup = function () {
+    if (finished) return
+    finished = true
+    el.removeEventListener('animationend', cleanup)
+    el.removeEventListener('webkitAnimationEnd', cleanup)
+    if (el.parentNode) el.parentNode.removeChild(el)
+    const idx = danmakuChildren.indexOf(el)
+    if (idx >= 0) danmakuChildren.splice(idx, 1)
+  }
+  el.addEventListener('animationend', cleanup)
+  el.addEventListener('webkitAnimationEnd', cleanup)
+  window.setTimeout(cleanup, 11000)
+}
+
+function showDanmaku(payload: any): void {
+  if (!danmakuLayer || !payload) return
+  const name = payload.added_by ? String(payload.added_by) : '歌友'
+  const msg = payload.danmaku ? String(payload.danmaku) : ''
+  if (!msg) return
+  while (danmakuChildren.length >= 12) {
+    const old = danmakuChildren.shift()
+    if (old && old.parentNode) old.parentNode.removeChild(old)
+  }
+  const el = document.createElement('div')
+  el.className = 'tv-danmaku'
+  const avatar = payload.added_by_avatar ? String(payload.added_by_avatar) : ''
+  if (avatar) {
+    const img = document.createElement('img')
+    img.src = avatarUrl(avatar)
+    img.alt = ''
+    img.style.display = 'block'
+    el.appendChild(img)
+  }
+  const who = document.createElement('span')
+  who.className = 'who'
+  who.textContent = name + '：'
+  const text = document.createElement('span')
+  text.className = 'msg'
+  text.textContent = msg
+  el.appendChild(who)
+  el.appendChild(text)
+  const lane = danmakuLane % 4
+  danmakuLane++
+  el.style.top = (lane * 25) + '%'
+  ;(el.style as any).webkitAnimationDuration = '9s'
+  el.style.animationDuration = '9s'
+  danmakuLayer.appendChild(el)
+  danmakuChildren.push(el)
+  void el.offsetWidth
+  el.className = 'tv-danmaku run'
+  removeDanmaku(el)
+}
+
+function playInteraction(payload: any): void {
+  showDanmaku(payload)
+  const url = payload && payload.audio_url ? String(payload.audio_url) : ''
+  if (!fxAudio || !url) return
+  try {
+    fxAudio.pause()
+    fxAudio.src = url
+    fxAudio.volume = desiredVolume
+    fxAudio.muted = desiredVolume <= 0 || mutedFallback
+    fxAudio.currentTime = 0
+    const p = fxAudio.play()
+    if (p && typeof p.catch === 'function') p.catch(function () {})
+  } catch (e) { /* ignore */ }
+}
+
+function connect(): void {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  ws = new WebSocket(proto + '//' + location.host + '/api/ws?role=tv')
+  ws.onopen = function () {
+    report(true)
+    if (pendingPlay) {
+      const p = pendingPlay
+      pendingPlay = null
+      play(p)
+    }
+  }
+  ws.onmessage = function (evt) {
+    try {
+      const msg = JSON.parse(evt.data)
+      if (msg.type === 'play') {
+        if (ws && ws.readyState === 1) play(msg.payload)
+        else pendingPlay = msg.payload
+      } else if (msg.type === 'play_ads') {
+        if (ws && ws.readyState === 1) playAds(msg.payload && msg.payload.ads ? msg.payload.ads : [])
+      } else if (msg.type === 'ticker_ad' && msg.payload) {
+        enqueueTicker(msg.payload.text || '', Number(msg.payload.duration) || 30)
+      } else if (msg.type === 'upcoming' && msg.payload) {
+        showUpcoming(msg.payload)
+      } else if (msg.type === 'interaction' && msg.payload) {
+        playInteraction(msg.payload)
+      } else if (msg.type === 'command' && msg.payload) {
+        handleCommand(msg.payload.action, msg.payload.value)
+      }
+    } catch (e) { /* ignore */ }
+  }
+  ws.onclose = function () {
+    if (reconnectTimer) clearTimeout(reconnectTimer)
+    reconnectTimer = window.setTimeout(connect, 3000)
+  }
+  ws.onerror = function () { /* onclose handles reconnect */ }
+}
+
+video.addEventListener('timeupdate', function () { updateLyric(); report(false); checkUpcomingRequest() })
+video.addEventListener('play', function () { report(true) })
+video.addEventListener('pause', function () { report(true) })
+video.addEventListener('ended', function () {
+  if (adMode) {
+    playAdAt(adIndex + 1)
+    return
+  }
+  report(true)
+})
+video.addEventListener('volumechange', function () { report(true) })
+video.addEventListener('loadedmetadata', function () { report(true) })
+setInterval(function () { report(false); checkUpcomingRequest() }, 1000)
+attachFullscreenGesture()
+
+// 右上角展示扫码点歌二维码（由服务端按局域网地址生成）
+function loadQR(): void {
+  if (!qrImg || !qrBox) return
+  qrImg.onload = function () { qrBox.style.display = 'block' }
+  qrImg.onerror = function () { qrBox.style.display = 'none' }
+  qrImg.src = '/api/qrcode'
+}
+
+loadQR()
+loadScript(hlsUrl, function () {
+  connect()
+})
