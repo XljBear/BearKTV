@@ -25,12 +25,12 @@ import (
 )
 
 type Server struct {
-	cfg    *config.Config
-	store  *db.Store
-	auth   *auth.Manager
-	scan   *media.Scanner
-	ctrl   *queue.Controller
-	hub    *ws.Hub
+	cfg   *config.Config
+	store *db.Store
+	auth  *auth.Manager
+	scan  *media.Scanner
+	ctrl  *queue.Controller
+	hub   *ws.Hub
 }
 
 func New(cfg *config.Config, store *db.Store, authMgr *auth.Manager, scanner *media.Scanner, ctrl *queue.Controller, hub *ws.Hub) *Server {
@@ -88,6 +88,8 @@ func (s *Server) Router() *gin.Engine {
 			admin.POST("/probe", s.probe)
 			admin.POST("/scan/start", s.startScan)
 			admin.GET("/scan/status", func(c *gin.Context) { c.JSON(200, s.scan.Status()) })
+			admin.GET("/settings", s.adminSettings)
+			admin.PUT("/settings", s.updateAdminSettings)
 			admin.POST("/songs", s.manualAddSong)
 			admin.PUT("/songs/:id", s.updateSong)
 			admin.DELETE("/songs/:id", s.deleteSong)
@@ -274,7 +276,9 @@ func (s *Server) readLRC(c *gin.Context) {
 }
 
 func (s *Server) probe(c *gin.Context) {
-	var req struct{ Path string `json:"path"` }
+	var req struct {
+		Path string `json:"path"`
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, 400, err)
 		return
@@ -304,6 +308,26 @@ func (s *Server) startScan(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"started": true, "status": s.scan.Status()})
+}
+
+func (s *Server) adminSettings(c *gin.Context) {
+	ok(c, gin.H{"prepare_count": s.ctrl.PrepareCount()})
+}
+
+func (s *Server) updateAdminSettings(c *gin.Context) {
+	var req struct {
+		PrepareCount *int `json:"prepare_count"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.PrepareCount == nil {
+		fail(c, 400, errors.New("缺少 prepare_count"))
+		return
+	}
+	n, err := s.ctrl.SetPrepareCount(*req.PrepareCount)
+	if err != nil {
+		fail(c, 400, err)
+		return
+	}
+	ok(c, gin.H{"prepare_count": n})
 }
 
 func (s *Server) listSongs(c *gin.Context) {
@@ -496,7 +520,7 @@ func (s *Server) meta(c *gin.Context) {
 		"song_count":            total,
 		"unassigned_song_count": unassigned,
 		"media_root":            s.cfg.MediaRoot,
-		"prepare_count":         s.cfg.PrepareCount,
+		"prepare_count":         s.ctrl.PrepareCount(),
 		"tv_online":             s.hub.Count("tv") > 0,
 		"ad_dir":                s.cfg.AdDir,
 	})

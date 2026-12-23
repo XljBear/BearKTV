@@ -67,7 +67,7 @@ func Load() *Config {
 		JWTSecret:     secret,
 		FFmpeg:        env("FFMPEG_BIN", "ffmpeg"),
 		FFprobe:       env("FFPROBE_BIN", "ffprobe"),
-		PrepareCount:  envInt("PREPARE_COUNT", 3),
+		PrepareCount:  envInt("PREPARE_COUNT", 6),
 		Workers:       envInt("PREPARE_WORKERS", 2),
 		AuthEnabled:   envBool("AUTH_ENABLED", true),
 	}

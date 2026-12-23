@@ -19,6 +19,7 @@ interface PlayData {
 }
 
 const video = document.getElementById('tv-video') as HTMLVideoElement
+const coverEl = document.getElementById('tv-cover') as HTMLDivElement
 const lyricEl = document.getElementById('tv-lyric') as HTMLDivElement
 const qrBox = document.getElementById('tv-qr-box') as HTMLDivElement
 const qrImg = document.getElementById('tv-qr') as HTMLImageElement
@@ -65,6 +66,20 @@ let tickerQueue: { text: string; duration: number }[] = []
 let danmakuLane = 0
 let danmakuChildren: HTMLDivElement[] = []
 let lastUpcomingKey = ''
+let coverTimer: number | null = null
+
+// 切源加载期间用黑屏盖住旧浏览器自带的播放大按钮，视频真正开始播放或超时后揭开
+function hideCover(): void {
+  if (coverTimer) { clearTimeout(coverTimer); coverTimer = null }
+  if (coverEl) coverEl.style.display = 'none'
+}
+
+function showCover(): void {
+  if (!coverEl) return
+  if (coverTimer) { clearTimeout(coverTimer); coverTimer = null }
+  coverEl.style.display = 'block'
+  coverTimer = window.setTimeout(hideCover, 1200)
+}
 
 function loadScript(src: string, cb: () => void): void {
   const s = document.createElement('script')
@@ -329,6 +344,14 @@ function attachFullscreenGesture(): void {
       mutedFallback = false
       video.muted = false
       video.volume = desiredVolume
+      if (fxAudio) { fxAudio.muted = desiredVolume <= 0; fxAudio.volume = desiredVolume }
+    }
+    const ctx = ensureAudioContext()
+    if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      try {
+        const r = ctx.resume()
+        if (r && typeof r.catch === 'function') r.catch(function () {})
+      } catch (e) { /* ignore */ }
     }
     if (!fullscreenRequested) {
       fullscreenRequested = true
@@ -378,6 +401,11 @@ function play(data: PlayData, isAd?: boolean): void {
   hideUpcoming()
   hideNoSongs()
   lastUpcomingKey = ''
+  try {
+    video.controls = false
+    video.removeAttribute('poster')
+  } catch (e) { /* ignore */ }
+  showCover()
   if (!isAd) showSongCard(data)
   desiredVolume = typeof data.volume === 'number' ? data.volume : 0.8
   video.volume = desiredVolume
@@ -515,6 +543,7 @@ function handleCommand(action: string, value: any): void {
     case 'stop':
       adMode = false
       adList = []
+      hideCover()
       video.pause()
       video.removeAttribute('src')
       video.load()
@@ -661,6 +690,51 @@ function showDanmaku(payload: any): void {
   removeDanmaku(el)
 }
 
+// 老浏览器 <audio> 受自动播放/多媒体实例限制时，用 Web Audio 解码播放兜底
+let audioCtx: any = null
+function ensureAudioContext(): any {
+  if (audioCtx) return audioCtx
+  const Ctor = (window as any).AudioContext || (window as any).webkitAudioContext
+  if (!Ctor) return null
+  try { audioCtx = new Ctor() } catch (e) { audioCtx = null }
+  return audioCtx
+}
+
+function playFxViaWebAudio(url: string): void {
+  const ctx = ensureAudioContext()
+  if (!ctx) return
+  if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+    try {
+      const r = ctx.resume()
+      if (r && typeof r.catch === 'function') r.catch(function () {})
+    } catch (e) { /* ignore */ }
+  }
+  try {
+    const xhr = new XMLHttpRequest()
+    xhr.open('GET', url, true)
+    xhr.responseType = 'arraybuffer'
+    xhr.onload = function () {
+      if (!xhr.response) return
+      const start = function (buf: any) {
+        try {
+          const src = ctx.createBufferSource()
+          src.buffer = buf
+          const gain = ctx.createGain()
+          gain.gain.value = desiredVolume <= 0 ? 0 : desiredVolume
+          src.connect(gain)
+          gain.connect(ctx.destination)
+          src.start(0)
+        } catch (e) { /* ignore */ }
+      }
+      try {
+        const ret = ctx.decodeAudioData(xhr.response, start, function () {})
+        if (ret && typeof ret.then === 'function') ret.then(start, function () {})
+      } catch (e) { /* ignore */ }
+    }
+    xhr.send()
+  } catch (e) { /* ignore */ }
+}
+
 function playInteraction(payload: any): void {
   showDanmaku(payload)
   const url = payload && payload.audio_url ? String(payload.audio_url) : ''
@@ -670,10 +744,20 @@ function playInteraction(payload: any): void {
     fxAudio.src = url
     fxAudio.volume = desiredVolume
     fxAudio.muted = desiredVolume <= 0 || mutedFallback
-    fxAudio.currentTime = 0
+    // 老 WebKit 在 readyState=0 时设置 currentTime 会抛错，导致后续 play() 不执行
+    if (typeof fxAudio.load === 'function') fxAudio.load()
     const p = fxAudio.play()
-    if (p && typeof p.catch === 'function') p.catch(function () {})
-  } catch (e) { /* ignore */ }
+    if (p && typeof p.catch === 'function') {
+      p.catch(function () { playFxViaWebAudio(url) })
+    } else {
+      // 老浏览器 play() 不返回 Promise：延迟检测是否真的出声，未播则走 Web Audio 兜底
+      window.setTimeout(function () {
+        if (fxAudio.paused) playFxViaWebAudio(url)
+      }, 350)
+    }
+  } catch (e) {
+    playFxViaWebAudio(url)
+  }
 }
 
 function connect(): void {
@@ -713,8 +797,12 @@ function connect(): void {
   ws.onerror = function () { /* onclose handles reconnect */ }
 }
 
-video.addEventListener('timeupdate', function () { updateLyric(); report(false); checkUpcomingRequest() })
-video.addEventListener('play', function () { report(true) })
+video.addEventListener('timeupdate', function () {
+  updateLyric(); report(false); checkUpcomingRequest()
+  if (coverEl && coverEl.style.display !== 'none' && video.currentTime > 0.1) hideCover()
+})
+video.addEventListener('play', function () { hideCover(); report(true) })
+video.addEventListener('playing', hideCover)
 video.addEventListener('pause', function () { report(true) })
 video.addEventListener('ended', function () {
   if (adMode) {

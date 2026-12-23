@@ -1,12 +1,34 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { post } from '../../shared/api'
+import { ref, onMounted } from 'vue'
+import { get, post, put } from '../../shared/api'
 
 const emit = defineEmits<{ (e: 'notify', msg: string): void }>()
 const origin = window.location.origin
 const oldPassword = ref('')
 const newPassword = ref('')
 const saving = ref(false)
+const prepareCount = ref(6)
+const preparingSave = ref(false)
+
+async function loadSettings() {
+  try {
+    const res = await get<{ prepare_count: number }>('/api/admin/settings')
+    prepareCount.value = res.prepare_count || 6
+  } catch (e: any) { emit('notify', e.message) }
+}
+
+async function savePrepareCount() {
+  preparingSave.value = true
+  try {
+    const res = await put<{ prepare_count: number }>('/api/admin/settings', {
+      prepare_count: Number(prepareCount.value)
+    })
+    prepareCount.value = res.prepare_count
+    emit('notify', '已保存并立即开始预处理')
+  } catch (e: any) { emit('notify', e.message) } finally { preparingSave.value = false }
+}
+
+onMounted(loadSettings)
 
 async function changePassword() {
   saving.value = true
@@ -48,13 +70,27 @@ function copy(url: string) {
       </div>
 
       <div class="card">
+        <h3 style="margin-top:0">预处理设置</h3>
+        <div class="field" style="margin-bottom:12px">
+          <label>提前准备的曲目数量（1~20，默认 6）</label>
+          <div style="display:flex;gap:8px">
+            <input type="number" min="1" max="20" v-model.number="prepareCount" style="width:100px" />
+            <button class="gold-btn" :disabled="preparingSave" @click="savePrepareCount">
+              {{ preparingSave ? '保存中...' : '保存' }}
+            </button>
+          </div>
+        </div>
+        <div class="hint">服务端会提前把队列前 N 首用 ffmpeg 转为 HLS 多音轨缓存；有曲目插队或置顶时会立即处理，无需等待下一轮。保存后即时生效。</div>
+      </div>
+
+      <div class="card">
         <h3 style="margin-top:0">部署说明</h3>
         <div class="hint">
           • Docker Compose 部署，SQLite 数据库存于 <b>/var/lib/homektv/ktv.db</b>（可写卷）<br />
           • MV 曲库目录以只读方式挂载到 <b>/media</b>（勿挂到数据目录）<br />
-          • 服务端用 ffmpeg 提前将队列前 3 首拆分为画面 + 多音轨音频 + m3u8 播放列表，放入临时目录<br />
+          • 服务端用 ffmpeg 提前将队列前 N 首（默认 6 首，后台可配置）转为画面 + 多音轨音频 + m3u8 播放列表，放入临时目录<br />
           • 歌曲播放结束且队列中已不存在时，自动清理该曲目的本地缓存<br />
-          • 环境变量：ADMIN_USER、ADMIN_PASSWORD、MEDIA_ROOT、DATA_DIR、PREPARE_COUNT
+          • 环境变量：ADMIN_USER、ADMIN_PASSWORD、MEDIA_ROOT、DATA_DIR、PREPARE_COUNT（仅首次初始化默认值）
         </div>
       </div>
     </div>

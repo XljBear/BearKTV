@@ -36,7 +36,7 @@ export WEB_DIST="$ROOT/web/dist"
 export ADDR="${ADDR:-:8080}"
 export ADMIN_USER="${ADMIN_USER:-admin}"
 export ADMIN_PASSWORD="${ADMIN_PASSWORD:-ktv123456}"
-export PREPARE_COUNT="${PREPARE_COUNT:-3}"
+export PREPARE_COUNT="${PREPARE_COUNT:-6}"
 export PREPARE_WORKERS="${PREPARE_WORKERS:-2}"
 export TZ="${TZ:-Asia/Shanghai}"
 

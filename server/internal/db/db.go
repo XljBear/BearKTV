@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"homektv/internal/config"
@@ -260,6 +261,11 @@ func (s *Store) initSettings() error {
 	if err != nil {
 		return err
 	}
+	// 预处理数量：首次以环境变量/默认值为准写入，之后由后台设置维护
+	_, err = s.Exec(`INSERT OR IGNORE INTO settings(key,value) VALUES('prepare_count',?)`, strconv.Itoa(s.cfg.PrepareCount))
+	if err != nil {
+		return err
+	}
 	// 旧默认 18 秒升级为更舒缓的 30 秒，不覆盖用户自定义值
 	_, err = s.Exec(`UPDATE settings SET value='30' WHERE key='ticker_duration' AND value='18'`)
 	return err
@@ -364,9 +370,9 @@ func (s *Store) DeleteArtist(id int64) error {
 		return err
 	}
 	type pair struct {
-		id   int64
-		raw  string
-		ids  []int64
+		id  int64
+		raw string
+		ids []int64
 	}
 	var updates []pair
 	for rows.Next() {

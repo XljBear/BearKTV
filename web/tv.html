@@ -8,6 +8,22 @@
     <style>
       html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
       #tv-video { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+      /* 隐藏老安卓 WebView / X5 切源时出现的原生播放大按钮与控制条 */
+      #tv-video::-webkit-media-controls,
+      #tv-video::-webkit-media-controls-enclosure,
+      #tv-video::-webkit-media-controls-panel,
+      #tv-video::-webkit-media-controls-overlay-play-button,
+      #tv-video::-webkit-media-controls-start-playback-button,
+      #tv-video::-webkit-media-controls-play-button,
+      #tv-video::-webkit-media-controls-timeline,
+      #tv-video::-webkit-media-controls-current-time-display,
+      #tv-video::-webkit-media-controls-time-remaining-display,
+      #tv-video::-webkit-media-controls-mute-button,
+      #tv-video::-webkit-media-controls-volume-slider,
+      #tv-video::-webkit-media-controls-fullscreen-button {
+        display: none !important; -webkit-appearance: none; appearance: none; }
+      #tv-cover { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: #000;
+        z-index: 9; pointer-events: none; display: none; }
       #tv-lyric { position: fixed; left: 6%; right: 6%; bottom: 8%; text-align: center; color: #fff;
         font-size: 36px; line-height: 1.5; text-shadow: 0 2px 12px rgba(0,0,0,.9); pointer-events: none; display: none; }
       #tv-qr-box { position: fixed; top: 12px; right: 16px; z-index: 13; padding: 6px;
@@ -24,6 +40,10 @@
       #tv-ticker { position: fixed; top: 10px; left: 0; right: 132px; height: 48px; z-index: 12;
         overflow: hidden; pointer-events: none; display: none; opacity: 0;
         -webkit-transition: opacity .6s ease; transition: opacity .6s ease;
+        -webkit-mask: -webkit-gradient(linear, left top, right top, from(transparent),
+          color-stop(0.12, #000), color-stop(0.76, #000), to(transparent));
+        -webkit-mask-image: -webkit-gradient(linear, left top, right top, from(transparent),
+          color-stop(0.12, #000), color-stop(0.76, #000), to(transparent));
         -webkit-mask-image: -webkit-linear-gradient(90deg, transparent 0%, #000 12%, #000 76%, transparent 100%);
         -webkit-mask-box-image: linear-gradient(90deg, transparent, #000 12%, #000 76%, transparent);
         mask-image: linear-gradient(90deg, transparent 0%, #000 12%, #000 76%, transparent); }
@@ -42,12 +62,16 @@
         -webkit-animation-fill-mode: forwards; animation-fill-mode: forwards;
       }
       @-webkit-keyframes tv-ticker-scroll {
-        from { -webkit-transform: translateX(100vw); }
-        to { -webkit-transform: translateX(-100%); }
+        0% { -webkit-transform: translateX(100vw); opacity: 0; }
+        6% { opacity: 1; }
+        92% { opacity: 1; }
+        100% { -webkit-transform: translateX(-100%); opacity: 0; }
       }
       @keyframes tv-ticker-scroll {
-        from { transform: translateX(100vw); }
-        to { transform: translateX(-100%); }
+        0% { transform: translateX(100vw); opacity: 0; }
+        6% { opacity: 1; }
+        92% { opacity: 1; }
+        100% { transform: translateX(-100%); opacity: 0; }
       }
       @media (min-width: 1600px) {
         #tv-ticker { top: 14px; right: 164px; height: 60px; }
@@ -55,7 +79,7 @@
       }
       /* 切歌信息卡：左下角电视节目式上屏，5 秒后滑出淡出 */
       #tv-song-card { position: fixed; left: 36px; bottom: 56px; z-index: 11; display: none;
-        pointer-events: none; align-items: center; gap: 18px; padding: 14px 32px 14px 16px;
+        pointer-events: none; align-items: center; padding: 14px 32px 14px 16px;
         border-left: 4px solid #f5c46b; border-radius: 0 14px 14px 0;
         background: linear-gradient(100deg, rgba(8,14,30,.84), rgba(16,28,56,.58), rgba(16,28,56,0));
         box-shadow: 0 10px 34px rgba(0,0,0,.45), -4px 0 18px rgba(245,196,107,.16);
@@ -89,6 +113,7 @@
         align-items: center; -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; }
       .tv-song-avatar img { display: none; width: 100%; height: 100%; }
       .tv-song-avatar span { font-size: 30px; font-weight: 800; color: #f5c46b; }
+      .tv-song-meta { margin-left: 34px; }
       .tv-song-kicker { font-size: 12px; font-weight: 700; letter-spacing: 2px; color: #f5c46b;
         text-shadow: 0 1px 4px rgba(0,0,0,.8); }
       .tv-song-title { font-size: 32px; font-weight: 800; line-height: 1.25; color: #fff;
@@ -104,9 +129,10 @@
         border: 1px solid rgba(245,196,107,.75); }
       .tv-song-singer b { font-weight: 700; color: #ffe9b8; }
       @media (min-width: 1600px) {
-        #tv-song-card { left: 56px; bottom: 80px; gap: 22px; padding: 18px 44px 18px 20px; }
+        #tv-song-card { left: 56px; bottom: 80px; padding: 18px 44px 18px 20px; }
         .tv-song-avatar { width: 86px; height: 86px; }
         .tv-song-avatar span { font-size: 38px; }
+        .tv-song-meta { margin-left: 46px; }
         .tv-song-kicker { font-size: 14px; }
         .tv-song-title { font-size: 42px; }
         .tv-song-artist { font-size: 22px; }
@@ -115,7 +141,7 @@
       }
       /* 右上角下一首预告 */
       #tv-upcoming { position: fixed; top: 132px; right: 22px; z-index: 11; display: none;
-        pointer-events: none; align-items: center; gap: 13px; padding: 12px 20px 12px 14px;
+        pointer-events: none; align-items: center; padding: 12px 20px 12px 14px;
         border-right: 4px solid #4de3d0; border-radius: 14px 0 0 14px;
         background: linear-gradient(260deg, rgba(8,14,30,.86), rgba(16,30,56,.58), rgba(16,30,56,0));
         box-shadow: 0 10px 30px rgba(0,0,0,.42), 4px 0 18px rgba(77,227,208,.16);
@@ -142,6 +168,7 @@
       }
       #tv-upcoming .tv-song-avatar { width: 52px; height: 52px; }
       #tv-upcoming .tv-song-avatar span { font-size: 24px; }
+      #tv-upcoming .tv-song-info { margin-left: 26px; }
       .tv-upcoming-kicker { font-size: 11px; font-weight: 700; letter-spacing: 2px; color: #4de3d0;
         text-shadow: 0 1px 4px rgba(0,0,0,.8); }
       .tv-upcoming-title { font-size: 24px; font-weight: 800; color: #fff; line-height: 1.25; margin-top: 2px;
@@ -157,6 +184,7 @@
       @media (min-width: 1600px) {
         #tv-upcoming { top: 158px; right: 30px; }
         #tv-upcoming .tv-song-avatar { width: 66px; height: 66px; }
+        #tv-upcoming .tv-song-info { margin-left: 34px; }
         .tv-upcoming-kicker { font-size: 13px; }
         .tv-upcoming-title { font-size: 30px; }
         .tv-upcoming-artist { font-size: 17px; }
@@ -227,7 +255,9 @@
     </style>
   </head>
   <body>
-    <video id="tv-video" playsinline autoplay webkit-playsinline x5-video-player-type="h5" x5-video-player-fullscreen="true"></video>
+    <video id="tv-video" playsinline autoplay webkit-playsinline x5-video-player-type="h5"
+      x5-video-player-fullscreen="true" controlsList="nodownload nofullscreen noremoteplayback" disablePictureInPicture></video>
+    <div id="tv-cover"></div>
     <div id="tv-lyric"></div>
     <div id="tv-ticker"><div id="tv-ticker-track"></div></div>
     <div id="tv-song-card">
@@ -241,7 +271,7 @@
     </div>
     <div id="tv-upcoming">
       <div class="tv-song-avatar"><img id="tv-upcoming-avatar-img" alt="" /><span id="tv-upcoming-avatar-text">歌</span></div>
-      <div>
+      <div class="tv-song-info">
         <div class="tv-upcoming-kicker">UP NEXT · 下一首</div>
         <div class="tv-upcoming-title" id="tv-upcoming-title"></div>
         <div class="tv-upcoming-artist" id="tv-upcoming-artist"></div>

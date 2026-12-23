@@ -375,8 +375,7 @@ onUnmounted(() => {
             <div class="song-meta">
               <span>{{ it.song ? artistNames(it.song) : '' }}</span>
               <span class="singer-chip"><img :src="avatarUrl(it.added_by_avatar)" alt="" />{{ singerOf(it) }}</span>
-              <span class="prep-tag" v-if="it.prepared">已就绪</span>
-              <span class="prep-tag pending" v-else>准备中</span>
+              <span class="prep-tag pending" v-if="!it.prepared">准备中</span>
             </div>
           </div>
           <div class="queue-item-btns">

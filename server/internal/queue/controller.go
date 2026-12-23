@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,20 +32,20 @@ const InteractionCooldown = 5 * time.Second
 var ErrInteractionCooldown = errors.New("互动冷却中")
 
 type Controller struct {
-	cfg        *config.Config
-	store      *db.Store
-	hub        *ws.Hub
-	prep       *prep.Manager
-	adPrep     *prep.Manager
-	adScanner  *media.AdScanner
-	ticker     *TickerScheduler
-	mu         sync.Mutex
-	sentMD5       string
-	upcomingSig   string // 已下发的「下一首预告」签名，避免重复推送
-	adModeSent    bool
-	adModeActive  atomic.Bool // 大屏当前是否处于开屏广告模式
-	adSentSig     string      // 已下发给大屏的广告列表签名，避免重复下发重启轮播
-	primaryTV  string // 主大屏：由其上报播放进度，其余大屏只接收同步指令
+	cfg                 *config.Config
+	store               *db.Store
+	hub                 *ws.Hub
+	prep                *prep.Manager
+	adPrep              *prep.Manager
+	adScanner           *media.AdScanner
+	ticker              *TickerScheduler
+	mu                  sync.Mutex
+	sentMD5             string
+	upcomingSig         string // 已下发的「下一首预告」签名，避免重复推送
+	adModeSent          bool
+	adModeActive        atomic.Bool         // 大屏当前是否处于开屏广告模式
+	adSentSig           string              // 已下发给大屏的广告列表签名，避免重复下发重启轮播
+	primaryTV           string              // 主大屏：由其上报播放进度，其余大屏只接收同步指令
 	interactionCooldown map[int64]time.Time // 每个互动按钮的全局冷却截止时间
 }
 
@@ -61,18 +62,18 @@ func New(cfg *config.Config, store *db.Store, hub *ws.Hub) *Controller {
 	return c
 }
 
-func (c *Controller) Manager() *prep.Manager   { return c.prep }
-func (c *Controller) AdManager() *prep.Manager { return c.adPrep }
+func (c *Controller) Manager() *prep.Manager      { return c.prep }
+func (c *Controller) AdManager() *prep.Manager    { return c.adPrep }
 func (c *Controller) AdScanner() *media.AdScanner { return c.adScanner }
-func (c *Controller) Ticker() *TickerScheduler { return c.ticker }
+func (c *Controller) Ticker() *TickerScheduler    { return c.ticker }
 
 type Snapshot struct {
-	Queue         []model.QueueItem        `json:"queue"`
-	State         model.PlaybackState      `json:"state"`
-	Prepared      map[string]prep.Prepared `json:"prepared"`
-	Ads           []AdPlayItem             `json:"ads"`
-	AdMode        bool                     `json:"ad_mode"`
-	Interactions  []model.Interaction      `json:"interactions"`
+	Queue        []model.QueueItem        `json:"queue"`
+	State        model.PlaybackState      `json:"state"`
+	Prepared     map[string]prep.Prepared `json:"prepared"`
+	Ads          []AdPlayItem             `json:"ads"`
+	AdMode       bool                     `json:"ad_mode"`
+	Interactions []model.Interaction      `json:"interactions"`
 }
 
 func (c *Controller) Snapshot() Snapshot {
@@ -161,13 +162,42 @@ func (c *Controller) saveState(st model.PlaybackState) {
 	_ = c.store.SetSetting("role", st.Role)
 }
 
+// PrepareCount 返回后台可配置的提前准备曲目数（1~20）
+func (c *Controller) PrepareCount() int {
+	n, err := strconv.Atoi(strings.TrimSpace(c.store.GetSetting("prepare_count")))
+	if err != nil || n < 1 {
+		n = c.cfg.PrepareCount
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > 20 {
+		n = 20
+	}
+	return n
+}
+
+// SetPrepareCount 修改提前准备曲目数并立即按新数量补充预处理
+func (c *Controller) SetPrepareCount(n int) (int, error) {
+	if n < 1 || n > 20 {
+		return 0, fmt.Errorf("准备曲目数量需在 1~20 之间")
+	}
+	if err := c.store.SetSetting("prepare_count", strconv.Itoa(n)); err != nil {
+		return 0, err
+	}
+	c.EnsurePrepared()
+	c.Sync()
+	return n, nil
+}
+
 // EnsurePrepared 提前准备队列前 N 首，并清理已不在队列的本地缓存
 func (c *Controller) EnsurePrepared() {
 	items, _ := c.store.ListQueue()
 	keep := map[string]bool{}
-	limit := c.cfg.PrepareCount
+	limit := c.PrepareCount()
 	for i, it := range items {
-		if i < limit && it.Song != nil {
+		// 当前曲目与下一首始终提前准备，避免配置较小或插队后出现播放空档
+		if (i < limit || i < 2) && it.Song != nil {
 			c.prep.Request(*it.Song)
 		}
 		keep[it.SongMD5] = true
@@ -535,11 +565,13 @@ func (c *Controller) Pin(id int64) error {
 	return nil
 }
 
-// PlayNext 插队：把曲目移到当前播放曲目之后，不打断当前播放
+// PlayNext 插队：把曲目移到当前播放曲目之后，不打断当前播放；
+// 插队后若新位置有未就绪曲目，立刻触发预处理，不等下一轮调度
 func (c *Controller) PlayNext(id int64) error {
 	if err := c.store.PlayNextQueueItem(id); err != nil {
 		return err
 	}
+	c.EnsurePrepared()
 	c.Sync()
 	return nil
 }
