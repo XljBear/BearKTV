@@ -129,6 +129,13 @@ func (c *Controller) TriggerInteraction(id int64, addedBy, addedByAvatar string)
 		"added_by_avatar": addedByAvatar,
 		"at":              now.Unix(),
 	}})
+	// 互动点击同样通过「包厢控制事件」回调推送，便于外部系统联动
+	c.emitControl("interaction", map[string]any{
+		"id":        a.ID,
+		"name":      a.Name,
+		"danmaku":   a.Danmaku,
+		"audio_url": a.AudioPath,
+	}, addedBy, addedByAvatar)
 	return 0, nil
 }
 
@@ -181,6 +188,25 @@ func (c *Controller) saveState(st model.PlaybackState) {
 	_ = c.store.SetSetting("state", string(b))
 	_ = c.store.SetSetting("volume", fmt.Sprintf("%.2f", st.Volume))
 	_ = c.store.SetSetting("role", st.Role)
+}
+
+// clearIdlePlaybackState 队列为空时清理残留的当前歌曲与播放进度，
+// 避免进入广告/空闲模式后自定义按钮等接口仍拿到最后一首歌的信息
+func (c *Controller) clearIdlePlaybackState() {
+	items, _ := c.store.ListQueue()
+	if len(items) > 0 {
+		return
+	}
+	st := c.loadState()
+	if !st.Playing && !st.Paused && !st.Ended && st.Progress == 0 && st.Duration == 0 &&
+		st.CurrentSongID == 0 && st.CurrentSongMD5 == "" {
+		return
+	}
+	st.Playing, st.Paused, st.Ended = false, false, false
+	st.Progress, st.Duration = 0, 0
+	st.CurrentSongID, st.CurrentSongMD5 = 0, ""
+	st.UpdatedAt = model.Now()
+	c.saveState(st)
 }
 
 // PrepareCount 返回后台可配置的提前准备曲目数（1~20）
@@ -307,6 +333,7 @@ func (c *Controller) sendAdsLocked() {
 	if c.hub.Count("tv") == 0 {
 		return
 	}
+	c.clearIdlePlaybackState()
 	enabled, _ := c.store.ListAds(true)
 	list := c.AdPlaylist()
 	if len(list) == 0 {
@@ -564,18 +591,14 @@ func (c *Controller) syncTV(client *ws.Client) {
 func (c *Controller) maybeSendPlay() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.hub.Count("tv") == 0 {
-		return
-	}
 	items, _ := c.store.ListQueue()
 	if len(items) == 0 {
-		if c.sentMD5 != "" || !c.adModeSent {
-			c.sentMD5 = ""
-			st := c.loadState()
-			st.Playing, st.Paused, st.Ended, st.Progress, st.CurrentSongID, st.CurrentSongMD5 = false, false, false, 0, 0, ""
-			c.saveState(st)
-		}
+		c.sentMD5 = ""
+		c.clearIdlePlaybackState()
 		c.sendAdsLocked()
+		return
+	}
+	if c.hub.Count("tv") == 0 {
 		return
 	}
 	head := items[0]
@@ -824,6 +847,7 @@ func (c *Controller) OnMessage(role string, client *ws.Client, data []byte) {
 	}
 	if msg.Type == "state" && msg.Payload != nil {
 		if ad, _ := msg.Payload["ad"].(bool); ad {
+			c.clearIdlePlaybackState()
 			return // 广告播放状态不覆盖歌曲播放状态
 		}
 		c.mu.Lock()
@@ -874,6 +898,7 @@ func (c *Controller) OnTVState(payload map[string]any) {
 	}
 	st.UpdatedAt = model.Now()
 	c.saveState(st)
+	c.clearIdlePlaybackState()
 	ended := st.Ended
 	c.Sync()
 	c.maybeSendUpcoming(st)

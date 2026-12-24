@@ -5,7 +5,7 @@ import { AVATARS, avatarUrl, loadProfile, saveProfile } from '../shared/profile'
 import type { SingerProfile } from '../shared/profile'
 import type { Song, Artist, Snapshot, QueueItem, Interaction, CustomButton, WsMessage } from '../shared/types'
 
-const tab = ref<'order' | 'queue' | 'interaction' | 'remote'>('order')
+const tab = ref<'order' | 'queue' | 'interaction' | 'special' | 'remote'>('order')
 const mode = ref<'title' | 'initial' | 'artist' | 'language'>('title')
 const keyword = ref('')
 const activeInitial = ref('')
@@ -67,13 +67,16 @@ const lastVolume = ref(0.8)
 const interactions = computed(() => snapshot.value.interactions || [])
 const customButtons = computed(() => snapshot.value.custom_buttons || [])
 const cooldownUntil = ref<Record<number, number>>({})
+const customCooldownUntil = ref<Record<number, number>>({})
 const nowTs = ref(Date.now())
 let clockTimer: number | null = null
 
-function cooldownLeft(id: number): number {
-  const until = cooldownUntil.value[id] || 0
+function leftSeconds(map: Record<number, number>, id: number): number {
+  const until = map[id] || 0
   return Math.max(0, Math.ceil((until - nowTs.value) / 1000))
 }
+function cooldownLeft(id: number): number { return leftSeconds(cooldownUntil.value, id) }
+function customCooldownLeft(id: number): number { return leftSeconds(customCooldownUntil.value, id) }
 
 async function triggerInteraction(a: Interaction) {
   if (!profile.value || cooldownLeft(a.id) > 0) return
@@ -84,7 +87,7 @@ async function triggerInteraction(a: Interaction) {
     })
     cooldownUntil.value[a.id] = Date.now() + 5000
     nowTs.value = Date.now()
-    notify('已发送：' + a.name)
+    notify(a.name)
   } catch (e: any) {
     if (e.message && e.message.indexOf('冷却') >= 0) {
       cooldownUntil.value[a.id] = Date.now() + 5000
@@ -112,6 +115,11 @@ function switchTab(t: typeof tab.value): void {
 
 watch(tab, scrollTop)
 watch(mode, scrollTop)
+// 可用项被清空时，若正停留在对应子页则自动退回包厢控制
+watch([interactions, customButtons], ([ints, btns]) => {
+  if (tab.value === 'interaction' && ints.length === 0) switchTab('remote')
+  else if (tab.value === 'special' && btns.length === 0) switchTab('remote')
+})
 
 function notify(msg: string) {
   toastMsg.value = msg
@@ -251,13 +259,23 @@ async function clearQueue() {
 }
 
 async function triggerCustomButton(b: CustomButton) {
+  if (customCooldownLeft(b.id) > 0) return
   try {
     await post('/api/custom-buttons/' + b.id + '/trigger', {
       added_by: profile.value ? profile.value.name : '',
       added_by_avatar: profile.value ? profile.value.avatar : ''
     })
-    notify('已触发：' + b.name)
-  } catch (e: any) { notify(e.message) }
+    customCooldownUntil.value[b.id] = Date.now() + Math.max(0, b.cooldown || 0) * 1000
+    nowTs.value = Date.now()
+    notify(b.name)
+  } catch (e: any) {
+    if (e.message && e.message.indexOf('冷却') >= 0) {
+      const retry = e.retry_after ? Number(e.retry_after) : (b.cooldown || 5)
+      customCooldownUntil.value[b.id] = Date.now() + retry * 1000
+      nowTs.value = Date.now()
+    }
+    notify(e.message)
+  }
 }
 
 function artistNames(song: Song): string {
@@ -405,7 +423,11 @@ onUnmounted(() => {
 
     <!-- 互动按钮列表 -->
     <main class="content" v-if="tab === 'interaction'">
-      <div class="interaction-head" style="margin:6px 6px 14px">
+      <div class="subpage-head">
+        <button class="subpage-back" @click="switchTab('remote')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
+          返回
+        </button>
         <b>互动玩法</b><span>点击上屏 · 5秒冷却</span>
       </div>
       <div class="fx-grid list" v-if="interactions.length">
@@ -419,6 +441,28 @@ onUnmounted(() => {
         </button>
       </div>
       <div class="empty" v-else>暂无互动按钮，可在后台「互动管理」中添加</div>
+    </main>
+
+    <!-- 特控按钮列表 -->
+    <main class="content" v-if="tab === 'special'">
+      <div class="subpage-head">
+        <button class="subpage-back" @click="switchTab('remote')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
+          返回
+        </button>
+        <b>特控</b><span>点击执行控制指令</span>
+      </div>
+      <div class="fx-grid list" v-if="customButtons.length">
+        <button v-for="b in customButtons" :key="b.id" class="fx-btn special"
+          :class="{ cooling: customCooldownLeft(b.id) > 0 }"
+          :disabled="customCooldownLeft(b.id) > 0" @click="triggerCustomButton(b)">
+          <span class="fx-name">{{ b.name }}</span>
+          <span class="fx-sub">{{ b.cooldown ? '冷却 ' + b.cooldown + ' 秒' : '点击执行 API 指令' }}</span>
+          <span class="fx-cd" v-if="customCooldownLeft(b.id) > 0">{{ customCooldownLeft(b.id) }}s</span>
+          <span class="fx-snd" v-else-if="b.cooldown">⏱</span>
+        </button>
+      </div>
+      <div class="empty" v-else>暂无特控按钮，可在后台「特控按钮」中添加</div>
     </main>
 
     <!-- 包厢控制 -->
@@ -448,14 +492,16 @@ onUnmounted(() => {
           <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 5V1L7 6l5 5V7a5 5 0 1 1-5 5H4a8 8 0 1 0 8-7z"/></svg></span>
           <span class="circle-label">重唱</span>
         </button>
-        <button class="circle-btn" @click="changeVolume(-0.1)">
-          <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 15.5 12z"/></svg></span>
-          <span class="circle-label">音量减</span>
-        </button>
-        <button class="circle-btn" @click="changeVolume(0.1)">
-          <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 15.5 12zM13 2.23v2.06a7.5 7.5 0 0 1 0 15.42v2.06a9.5 9.5 0 0 0 0-19.54z"/></svg></span>
-          <span class="circle-label">音量加</span>
-        </button>
+        <div class="circle-btn volume-split">
+          <button class="vol-half vol-down" title="音量减" @click="changeVolume(-0.1)">
+            <svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zM15 11h6v2h-6z"/></svg>
+          </button>
+          <button class="vol-half vol-up" title="音量加" @click="changeVolume(0.1)">
+            <svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zM17 8h2v3h2v2h-2v3h-2v-3h-2v-2h2V8z"/></svg>
+          </button>
+          <span class="vol-split-divider"></span>
+          <span class="vol-split-label">音量</span>
+        </div>
         <button class="circle-btn" :class="{ active: isMuted }" @click="toggleMute">
           <span class="circle-ico">
             <svg v-if="isMuted" viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.59 1.41L15.17 12l1.42 1.41-1.41 1.42L13.76 13.4 12.34 14.8l-1.41-1.41 1.41-1.42-1.41-1.41 1.41-1.42 1.42 1.41 1.42-1.41 1.41 1.42z"/></svg>
@@ -463,13 +509,13 @@ onUnmounted(() => {
           </span>
           <span class="circle-label">{{ isMuted ? '取消静音' : '静音' }}</span>
         </button>
-        <button class="circle-btn" @click="switchTab('interaction')">
+        <button v-if="interactions.length" class="circle-btn" @click="switchTab('interaction')">
           <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l2.2 6.2L20.5 10l-6.3 1.8L12 18l-2.2-6.2L3.5 10l6.3-1.8L12 2zm6.5 13l1 2.8 2.8 1-2.8 1-1 2.8-1-2.8-2.8-1 2.8-1 1-2.8z"/></svg></span>
           <span class="circle-label">互动</span>
         </button>
-        <button v-for="b in customButtons" :key="b.id" class="circle-btn custom" @click="triggerCustomButton(b)">
+        <button v-if="customButtons.length" class="circle-btn custom" @click="switchTab('special')">
           <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M13 2L4 14h6l-1 8 11-12h-6l1-8z"/></svg></span>
-          <span class="circle-label">{{ b.name }}</span>
+          <span class="circle-label">特控</span>
         </button>
       </div>
       <div class="room-volume">当前音量 {{ volumePercent }}%</div>
@@ -482,7 +528,7 @@ onUnmounted(() => {
       <button :class="{ active: tab === 'queue' }" @click="switchTab('queue')">
         <span class="ico">☰</span><span>已点<em v-if="queuedCount" style="font-style:normal"> ({{ queuedCount }})</em></span>
       </button>
-      <button :class="{ active: tab === 'remote' || tab === 'interaction' }" @click="switchTab('remote')">
+      <button :class="{ active: tab === 'remote' || tab === 'interaction' || tab === 'special' }" @click="switchTab('remote')">
         <span class="ico">◉</span><span>包厢控制</span>
       </button>
     </nav>

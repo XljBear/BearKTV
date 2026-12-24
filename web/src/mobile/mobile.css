@@ -93,7 +93,7 @@ button.disabled, button:disabled { opacity: .38; cursor: not-allowed; }
 .room-title { font-size: 22px; font-weight: 800; letter-spacing: 2px;
   background: linear-gradient(90deg, #ffe0a0, #e69b3a); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .room-sub { font-size: 12px; color: var(--muted); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.circle-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px 16px; justify-items: center; padding: 6px 10px; }
+.circle-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 20px 16px; padding: 6px 10px; }
 .circle-btn { width: 118px; height: 118px; border-radius: 50%; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 6px;
   background: radial-gradient(circle at 35% 28%, #2b335c, #151a32 72%);
@@ -114,6 +114,19 @@ button.disabled, button:disabled { opacity: .38; cursor: not-allowed; }
 .circle-btn.custom { background: radial-gradient(circle at 35% 28%, #1d4352, #10243a 72%);
   border-color: rgba(77,227,208,.5); color: var(--cyan); }
 .circle-btn.custom .circle-label { color: #c6fff6; }
+/* 音量加减合二为一：左右两个半圆 */
+.circle-btn.volume-split { position: relative; padding: 0; overflow: hidden; }
+.vol-half { position: absolute; top: 0; bottom: 0; width: 50%; border: 0; background: transparent;
+  color: var(--text); display: flex; align-items: center; justify-content: center; cursor: pointer;
+  padding: 0 0 22px; }
+.vol-half svg { width: 28px; height: 28px; display: block; }
+.vol-half:active { background: rgba(245,196,107,.16); }
+.vol-down { left: 0; }
+.vol-up { right: 0; }
+.vol-split-divider { position: absolute; left: 50%; top: 22%; bottom: 42%; width: 1px;
+  background: rgba(245,196,107,.28); pointer-events: none; }
+.vol-split-label { position: absolute; left: 0; right: 0; bottom: 18px; text-align: center;
+  font-size: 12px; font-weight: 700; letter-spacing: .5px; color: var(--text); pointer-events: none; }
 .room-volume { text-align: center; margin-top: 24px; font-size: 12px; color: var(--muted); }
 /* 手机端提示弹窗：屏幕正中醒目展示 */
 .mobile-app .toast { top: 50%; left: 50%; transform: translate(-50%, -50%);
@@ -179,6 +192,17 @@ button.disabled, button:disabled { opacity: .38; cursor: not-allowed; }
 .profile-submit:disabled { opacity: .38; cursor: not-allowed; }
 .profile-cancel { width: 100%; margin-top: 10px; padding: 6px; font-size: 12px; color: var(--muted); }
 
+/* 子页面（互动 / 特控）顶部：返回按钮 + 标题 */
+.subpage-head { display: flex; align-items: center; gap: 9px; margin: 6px 6px 14px; font-size: 13px; }
+.subpage-head b { color: var(--gold); font-size: 15px; }
+.subpage-head span { color: var(--muted); font-size: 11px; margin-left: auto; }
+.subpage-back { display: inline-flex; align-items: center; gap: 2px; padding: 5px 11px 5px 6px;
+  border-radius: 999px; background: rgba(245,196,107,.14); border: 1px solid rgba(245,196,107,.38);
+  color: #ffe0a0; font-size: 12px; font-weight: 700; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; }
+.subpage-back svg { width: 16px; height: 16px; display: block; }
+.subpage-back:active { -webkit-transform: scale(.95); transform: scale(.95); background: rgba(245,196,107,.24); }
+
 /* 包厢控制：互动按钮 */
 .interaction-section { margin-top: 30px; }
 .interaction-head { display: flex; justify-content: space-between; align-items: center;
@@ -202,4 +226,7 @@ button.disabled, button:disabled { opacity: .38; cursor: not-allowed; }
 .fx-grid.list .fx-btn { min-height: 76px; padding: 14px 16px; }
 .fx-grid.list .fx-name { font-size: 16px; }
 .fx-grid.list .fx-sub { font-size: 12px; }
+.fx-btn.special { background: linear-gradient(135deg, rgba(77,227,208,.18), rgba(16,36,58,.9));
+  border-color: rgba(77,227,208,.42); }
+.fx-btn.special .fx-name { color: #c6fff6; }
 

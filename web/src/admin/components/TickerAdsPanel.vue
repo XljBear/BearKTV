@@ -51,11 +51,13 @@ async function toggle(a: TickerAd) {
 async function move(a: TickerAd, delta: number) {
   const idx = items.value.findIndex(x => x.id === a.id)
   const target = idx + delta
-  if (target < 0 || target >= items.value.length) return
-  const other = items.value[target]
+  if (idx < 0 || target < 0 || target >= items.value.length) return
+  const next = items.value.slice()
+  const tmp = next[idx]
+  next[idx] = next[target]
+  next[target] = tmp
   try {
-    await put('/api/admin/ticker-ads/' + a.id, { sort_order: other.sort_order })
-    await put('/api/admin/ticker-ads/' + other.id, { sort_order: a.sort_order })
+    await put('/api/admin/ticker-ads/reorder', { ids: next.map(x => x.id) })
     load()
   } catch (e: any) { emit('notify', e.message) }
 }
@@ -149,7 +151,7 @@ onMounted(load)
             <td style="white-space:nowrap">
               <button class="ghost-btn" style="padding:3px 8px" :disabled="i === 0" @click="move(a, -1)">↑</button>
               <button class="ghost-btn" style="padding:3px 8px" :disabled="i === items.length - 1" @click="move(a, 1)">↓</button>
-              <span style="margin-left:6px;color:var(--gold);font-weight:700">{{ a.sort_order }}</span>
+              <span style="margin-left:6px;color:var(--gold);font-weight:700">{{ i + 1 }}</span>
             </td>
             <td style="font-weight:600">
               {{ a.text }}

@@ -8,6 +8,7 @@ interface CustomButton {
   url: string
   method: string
   body_template: string
+  cooldown: number
   sort_order: number
   enabled: boolean
   created_at: string
@@ -55,7 +56,7 @@ const showForm = ref(false)
 const editing = ref<number | null>(null)
 const saving = ref(false)
 const activeField = ref<'url' | 'body'>('body')
-const form = ref({ name: '', url: '', method: 'POST', body_template: '', sort_order: 0, enabled: true })
+const form = ref({ name: '', url: '', method: 'POST', body_template: '', cooldown: 0, sort_order: 0, enabled: true })
 
 const hasTemplate = computed(() => (b: CustomButton) =>
   /\{\{[a-zA-Z0-9_]+\}\}/.test(b.url) || !!b.body_template
@@ -70,7 +71,7 @@ async function load() {
 function openCreate() {
   editing.value = null
   activeField.value = 'body'
-  form.value = { name: '', url: '', method: 'POST', body_template: '', sort_order: items.value.length, enabled: true }
+  form.value = { name: '', url: '', method: 'POST', body_template: '', cooldown: 0, sort_order: items.value.length, enabled: true }
   showForm.value = true
 }
 
@@ -79,7 +80,8 @@ function openEdit(b: CustomButton) {
   activeField.value = b.method === 'GET' ? 'url' : 'body'
   form.value = {
     name: b.name, url: b.url, method: b.method,
-    body_template: b.body_template || '', sort_order: b.sort_order, enabled: b.enabled
+    body_template: b.body_template || '', cooldown: b.cooldown || 0,
+    sort_order: b.sort_order, enabled: b.enabled
   }
   showForm.value = true
 }
@@ -102,12 +104,13 @@ async function save() {
     const body = {
       name, url, method: form.value.method,
       body_template: form.value.method === 'POST' ? form.value.body_template.trim() : '',
+      cooldown: Math.max(0, Math.min(3600, Number(form.value.cooldown) || 0)),
       sort_order: Number(form.value.sort_order) || 0, enabled: form.value.enabled
     }
     if (editing.value) await put('/api/admin/custom-buttons/' + editing.value, body)
     else await post('/api/admin/custom-buttons', body)
     showForm.value = false
-    emit('notify', editing.value ? '已保存自定义按钮' : '已创建自定义按钮')
+    emit('notify', editing.value ? '已保存特控按钮' : '已创建特控按钮')
     load()
   } catch (e: any) { emit('notify', e.message) } finally { saving.value = false }
 }
@@ -132,12 +135,12 @@ async function move(b: CustomButton, delta: number) {
 async function testItem(b: CustomButton) {
   try {
     await post('/api/admin/custom-buttons/' + b.id + '/test')
-    emit('notify', '已触发：' + b.name)
+    emit('notify', b.name)
   } catch (e: any) { emit('notify', e.message) }
 }
 
 async function remove(b: CustomButton) {
-  if (!confirm('确认删除自定义按钮「' + b.name + '」？')) return
+  if (!confirm('确认删除特控按钮「' + b.name + '」？')) return
   try { await del('/api/admin/custom-buttons/' + b.id); emit('notify', '已删除'); load() }
   catch (e: any) { emit('notify', e.message) }
 }
@@ -148,13 +151,13 @@ onMounted(load)
 <template>
   <div>
     <div class="page-head">
-      <h1>自定义按钮</h1>
-      <button class="gold-btn" @click="openCreate">＋ 新建自定义按钮</button>
+      <h1>特控按钮</h1>
+      <button class="gold-btn" @click="openCreate">＋ 新建特控按钮</button>
     </div>
 
     <div class="card" style="margin-bottom:16px">
       <div class="hint" v-pre>
-        启用的按钮会显示在手机「包厢控制」页。点击后由服务端代为请求配置的 API 地址（避免浏览器跨域）。<br />
+        启用的按钮会显示在手机「包厢控制 → 特控」列表中。点击后由服务端代为请求配置的 API 地址（避免浏览器跨域）；可设置冷却秒数，0 表示不限制。<br />
         支持在 <b>API 地址</b> 与 <b>POST 请求体模板</b> 中使用 <code>{{变量名}}</code> 引用系统实时数据，例如
         <code>http://192.168.1.50:8080/hit?song={{song_title}}&amp;user={{operator_name}}</code>；
         POST 留空时仍会附带默认 JSON（含 <code>event</code>、<code>button_id</code>、<code>name</code>、<code>operator</code>、<code>song</code>、<code>context</code> 全量变量）。<br />
@@ -166,7 +169,7 @@ onMounted(load)
     <div class="card" style="padding:0;overflow:auto">
       <table class="data">
         <thead>
-          <tr><th>顺序</th><th>按钮名称</th><th>API 地址 / 模板</th><th>方式</th><th>状态</th><th>操作</th></tr>
+          <tr><th>顺序</th><th>按钮名称</th><th>API 地址 / 模板</th><th>方式</th><th>冷却</th><th>状态</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="(b, i) in items" :key="b.id" :style="{ opacity: b.enabled ? 1 : 0.55 }">
@@ -182,6 +185,7 @@ onMounted(load)
               <span v-if="hasTemplate(b)" class="tag" style="margin-top:5px">含变量</span>
             </td>
             <td><span class="tag" :class="{ gold: b.method === 'POST' }">{{ b.method }}</span></td>
+            <td style="white-space:nowrap">{{ b.cooldown ? b.cooldown + ' 秒' : '无' }}</td>
             <td>
               <button class="check-chip" :class="{ on: b.enabled }" @click="toggle(b)">
                 {{ b.enabled ? '● 已启用' : '○ 已禁用' }}
@@ -197,13 +201,13 @@ onMounted(load)
           </tr>
         </tbody>
       </table>
-      <div class="empty" v-if="!items.length">暂无自定义按钮，点击右上角新建</div>
+      <div class="empty" v-if="!items.length">暂无特控按钮，点击右上角新建</div>
     </div>
 
     <div class="modal-mask" v-if="showForm" @click.self="showForm = false">
       <div class="modal" style="max-width:640px">
         <div class="modal-head">
-          <h2>{{ editing ? '编辑自定义按钮' : '新建自定义按钮' }}</h2>
+          <h2>{{ editing ? '编辑特控按钮' : '新建特控按钮' }}</h2>
           <button class="ghost-btn" @click="showForm = false">✕</button>
         </div>
         <div class="modal-body">
@@ -216,7 +220,7 @@ onMounted(load)
             <input v-model="form.url" @focus="activeField = 'url'"
               :placeholder="'例如：http://192.168.1.50:8080/api/trigger?user=' + varToken('operator_name')" />
           </label>
-          <div class="form-grid">
+          <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr">
             <label class="field">
               <label>请求方式</label>
               <select v-model="form.method">
@@ -225,6 +229,7 @@ onMounted(load)
               </select>
             </label>
             <label class="field-inline">排序<input type="number" v-model.number="form.sort_order" /></label>
+            <label class="field-inline">冷却时间（秒，0为不限）<input type="number" min="0" max="3600" v-model.number="form.cooldown" /></label>
           </div>
           <label class="field" v-if="form.method === 'POST'">
             <label v-pre>POST 请求体模板（可选，JSON，支持 {{变量}}；留空使用默认负载）</label>

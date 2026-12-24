@@ -115,6 +115,8 @@ export interface CustomButton {
   name: string
   url: string
   method: string
+  body_template?: string
+  cooldown?: number
   sort_order: number
   enabled: boolean
 }

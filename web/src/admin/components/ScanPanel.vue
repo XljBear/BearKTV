@@ -89,7 +89,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
     <div class="card" style="margin-bottom:16px">
       <h3 style="margin-top:0">扫描目录（支持多个）</h3>
       <div class="hint" style="margin-bottom:12px">
-        可添加多个只读曲库目录，点击顶部「开始扫描曲库」会遍历所有启用的目录；也可以点某个目录右侧的「仅扫描此目录」只扫描这一个目录（即使该目录当前为禁用状态）。同名文件在不同目录下按各自路径区分，歌曲仍以 MD5 唯一关联。<br />
+        可添加多个只读曲库目录，点击顶部「开始扫描曲库」会遍历所有启用的目录；也可以点某个目录右侧的「扫描此目录」只扫描这一个目录（即使该目录当前为禁用状态）。同名文件在不同目录下按各自路径区分，歌曲仍以 MD5 唯一关联。<br />
         Docker 部署时需在 <code>docker-compose.yml</code> 中把额外目录只读挂载进容器，再在此填写容器内的绝对路径。
       </div>
       <div style="display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap">
@@ -114,7 +114,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
             <td>
               <div class="row-actions">
                 <button class="ghost-btn" style="padding:4px 10px;font-size:12px;color:var(--gold)"
-                  :disabled="status.running" @click="start(r.id, r.path)">仅扫描此目录</button>
+                  :disabled="status.running" @click="start(r.id, r.path)">扫描此目录</button>
                 <button class="del" :disabled="roots.length <= 1" @click="removeRoot(r)">移除</button>
               </div>
             </td>
@@ -125,8 +125,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 
     <div class="card">
       <div class="hint">
-        默认自动匹配与歌曲同名的 <b>.lrc</b> 歌词文件；纯音频文件会自动识别同前缀的「原唱 / 伴奏」文件。<br />
-        当前默认目录：<b style="color:var(--gold);font-family:monospace">{{ meta.media_root || '/media' }}</b>
+        默认自动匹配与歌曲同名的 <b>.lrc</b> 歌词文件；纯音频文件会自动识别同前缀的「原唱 / 伴奏」文件。
       </div>
 
       <div class="stat-grid">

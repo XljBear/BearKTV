@@ -178,6 +178,7 @@ CREATE TABLE IF NOT EXISTS custom_buttons (
   url TEXT NOT NULL,
   method TEXT NOT NULL DEFAULT 'POST',
   body_template TEXT NOT NULL DEFAULT '',
+  cooldown INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
@@ -212,12 +213,12 @@ CREATE TABLE IF NOT EXISTS custom_buttons (
 			return err
 		}
 	}
-	// 旧库升级：自定义按钮增加请求体模板字段
+	// 旧库升级：特控按钮增加请求体模板与冷却秒数字段
 	rows, err = s.Query("PRAGMA table_info(custom_buttons)")
 	if err != nil {
 		return err
 	}
-	hasBodyTemplate := false
+	hasBodyTemplate, hasCooldown := false, false
 	for rows.Next() {
 		var cid, notNull, pk int
 		var name, colType string
@@ -229,10 +230,18 @@ CREATE TABLE IF NOT EXISTS custom_buttons (
 		if name == "body_template" {
 			hasBodyTemplate = true
 		}
+		if name == "cooldown" {
+			hasCooldown = true
+		}
 	}
 	rows.Close()
 	if !hasBodyTemplate {
 		if _, err = s.Exec("ALTER TABLE custom_buttons ADD COLUMN body_template TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	if !hasCooldown {
+		if _, err = s.Exec("ALTER TABLE custom_buttons ADD COLUMN cooldown INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
 	}
@@ -260,7 +269,39 @@ CREATE TABLE IF NOT EXISTS custom_buttons (
 			return err
 		}
 	}
+	if err := s.normalizeTickerOrder(); err != nil {
+		return err
+	}
 	return s.ensureDefaultMediaRoot()
+}
+
+// normalizeTickerOrder 旧数据排序值重复（例如全部为 0）时，按原顺序重新编号为 1..n
+func (s *Store) normalizeTickerOrder() error {
+	var total, distinct int
+	if err := s.QueryRow("SELECT COUNT(*), COUNT(DISTINCT sort_order) FROM ticker_ads").Scan(&total, &distinct); err != nil {
+		return err
+	}
+	if total <= 1 || total == distinct {
+		return nil
+	}
+	rows, err := s.Query("SELECT id FROM ticker_ads ORDER BY sort_order ASC, id ASC")
+	if err != nil {
+		return err
+	}
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return s.ReorderTickerAds(ids)
 }
 
 // ensureDefaultMediaRoot 首次启动时把 MEDIA_ROOT 注册为默认扫描目录，兼容旧配置
@@ -1081,6 +1122,13 @@ func (s *Store) GetTickerAd(id int64) (model.TickerAd, error) {
 
 func (s *Store) CreateTickerAd(a *model.TickerAd) error {
 	now := model.Now()
+	// 未指定排序时默认追加到列表末尾，避免新数据与旧数据排序值相同导致无法调整顺序
+	if a.SortOrder <= 0 {
+		var maxOrder int
+		if err := s.QueryRow("SELECT COALESCE(MAX(sort_order),0) FROM ticker_ads").Scan(&maxOrder); err == nil {
+			a.SortOrder = maxOrder + 1
+		}
+	}
 	a.CreatedAt, a.UpdatedAt = now, now
 	en := 0
 	if a.Enabled {
@@ -1109,6 +1157,22 @@ func (s *Store) SaveTickerAd(a *model.TickerAd) error {
 func (s *Store) DeleteTickerAd(id int64) error {
 	_, err := s.Exec("DELETE FROM ticker_ads WHERE id=?", id)
 	return err
+}
+
+// ReorderTickerAds 按给定 id 顺序把滚动广告排序值重写为 1..n
+func (s *Store) ReorderTickerAds(ids []int64) error {
+	tx, err := s.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := model.Now()
+	for i, id := range ids {
+		if _, err := tx.Exec("UPDATE ticker_ads SET sort_order=?, updated_at=? WHERE id=?", i+1, now, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ---------- Interactions ----------
@@ -1182,12 +1246,12 @@ func (s *Store) DeleteInteraction(id int64) error {
 
 // ---------- CustomButtons ----------
 
-const customButtonColumns = "id,name,url,method,body_template,sort_order,enabled,created_at,updated_at"
+const customButtonColumns = "id,name,url,method,body_template,cooldown,sort_order,enabled,created_at,updated_at"
 
 func scanCustomButton(scanner interface{ Scan(...any) error }) (model.CustomButton, error) {
 	var b model.CustomButton
 	var en int
-	err := scanner.Scan(&b.ID, &b.Name, &b.URL, &b.Method, &b.BodyTemplate, &b.SortOrder, &en, &b.CreatedAt, &b.UpdatedAt)
+	err := scanner.Scan(&b.ID, &b.Name, &b.URL, &b.Method, &b.BodyTemplate, &b.Cooldown, &b.SortOrder, &en, &b.CreatedAt, &b.UpdatedAt)
 	b.Enabled = en != 0
 	return b, err
 }
@@ -1231,10 +1295,16 @@ func (s *Store) SaveCustomButton(b *model.CustomButton) error {
 	if b.Method != "GET" {
 		b.Method = "POST"
 	}
+	if b.Cooldown < 0 {
+		b.Cooldown = 0
+	}
+	if b.Cooldown > 3600 {
+		b.Cooldown = 3600
+	}
 	if b.ID == 0 {
 		b.CreatedAt, b.UpdatedAt = now, now
-		res, err := s.Exec(`INSERT INTO custom_buttons(name,url,method,body_template,sort_order,enabled,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?)`, b.Name, b.URL, b.Method, b.BodyTemplate, b.SortOrder, en, now, now)
+		res, err := s.Exec(`INSERT INTO custom_buttons(name,url,method,body_template,cooldown,sort_order,enabled,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`, b.Name, b.URL, b.Method, b.BodyTemplate, b.Cooldown, b.SortOrder, en, now, now)
 		if err != nil {
 			return err
 		}
@@ -1242,8 +1312,8 @@ func (s *Store) SaveCustomButton(b *model.CustomButton) error {
 		return nil
 	}
 	b.UpdatedAt = now
-	_, err := s.Exec(`UPDATE custom_buttons SET name=?,url=?,method=?,body_template=?,sort_order=?,enabled=?,updated_at=? WHERE id=?`,
-		b.Name, b.URL, b.Method, b.BodyTemplate, b.SortOrder, en, now, b.ID)
+	_, err := s.Exec(`UPDATE custom_buttons SET name=?,url=?,method=?,body_template=?,cooldown=?,sort_order=?,enabled=?,updated_at=? WHERE id=?`,
+		b.Name, b.URL, b.Method, b.BodyTemplate, b.Cooldown, b.SortOrder, en, now, b.ID)
 	return err
 }
 

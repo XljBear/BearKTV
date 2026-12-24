@@ -86,7 +86,7 @@ onMounted(async () => {
       <button class="nav-btn" :class="{ active: page === 'bgvideos' }" @click="page = 'bgvideos'">▤ 背景视频</button>
       <button class="nav-btn" :class="{ active: page === 'ticker' }" @click="page = 'ticker'">〰 滚动广告</button>
       <button class="nav-btn" :class="{ active: page === 'interaction' }" @click="page = 'interaction'">✦ 互动管理</button>
-      <button class="nav-btn" :class="{ active: page === 'custom' }" @click="page = 'custom'">▣ 自定义按钮</button>
+      <button class="nav-btn" :class="{ active: page === 'custom' }" @click="page = 'custom'">▣ 特控按钮</button>
       <button class="nav-btn" :class="{ active: page === 'webhooks' }" @click="page = 'webhooks'">⇄ API 回调</button>
       <button class="nav-btn" :class="{ active: page === 'settings' }" @click="page = 'settings'">⚙ 系统设置</button>
       <div class="foot">

@@ -30,7 +30,11 @@ export async function request<T = any>(path: string, options: RequestInit = {}):
     throw new Error('登录已过期，请重新登录')
   }
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || '请求失败: ' + res.status)
+  if (!res.ok) {
+    const err: any = new Error(data.error || '请求失败: ' + res.status)
+    if (data.retry_after !== undefined) err.retry_after = data.retry_after
+    throw err
+  }
   return data as T
 }
 

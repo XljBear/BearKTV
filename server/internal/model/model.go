@@ -127,13 +127,14 @@ type BgVideo struct {
 	UpdatedAt string  `json:"updated_at"`
 }
 
-// CustomButton 包厢控制自定义按钮：点击后由服务端调用配置的 API 地址
+// CustomButton 特控按钮：点击后由服务端调用配置的 API 地址
 type CustomButton struct {
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	URL          string `json:"url"`
 	Method       string `json:"method"`        // GET | POST
 	BodyTemplate string `json:"body_template"` // POST 自定义 JSON 请求体模板，可空
+	Cooldown     int    `json:"cooldown"`      // 冷却秒数，0 表示无冷却
 	SortOrder    int    `json:"sort_order"`
 	Enabled      bool   `json:"enabled"`
 	CreatedAt    string `json:"created_at"`

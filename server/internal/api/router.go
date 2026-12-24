@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -32,17 +33,20 @@ import (
 )
 
 type Server struct {
-	cfg   *config.Config
-	store *db.Store
-	auth  *auth.Manager
-	scan  *media.Scanner
-	ctrl  *queue.Controller
-	hub   *ws.Hub
-	hooks *webhook.Dispatcher
+	cfg              *config.Config
+	store            *db.Store
+	auth             *auth.Manager
+	scan             *media.Scanner
+	ctrl             *queue.Controller
+	hub              *ws.Hub
+	hooks            *webhook.Dispatcher
+	customCooldownMu sync.Mutex
+	customCooldown   map[int64]time.Time // 特控按钮上次触发后的冷却截止时间
 }
 
 func New(cfg *config.Config, store *db.Store, authMgr *auth.Manager, scanner *media.Scanner, ctrl *queue.Controller, hub *ws.Hub) *Server {
-	return &Server{cfg: cfg, store: store, auth: authMgr, scan: scanner, ctrl: ctrl, hub: hub}
+	return &Server{cfg: cfg, store: store, auth: authMgr, scan: scanner, ctrl: ctrl, hub: hub,
+		customCooldown: map[int64]time.Time{}}
 }
 
 func (s *Server) SetWebhook(d *webhook.Dispatcher) { s.hooks = d }
@@ -120,6 +124,7 @@ func (s *Server) Router() *gin.Engine {
 			admin.POST("/ticker-ads", s.createTickerAd)
 			admin.POST("/ticker-ads/push", s.pushTickerAd)
 			admin.PUT("/ticker-ads/settings", s.updateTickerSettings)
+			admin.PUT("/ticker-ads/reorder", s.reorderTickerAds)
 			admin.PUT("/ticker-ads/:id", s.updateTickerAd)
 			admin.DELETE("/ticker-ads/:id", s.deleteTickerAd)
 			admin.GET("/interactions", s.listInteractions)
@@ -984,6 +989,26 @@ func (s *Server) updateTickerAd(c *gin.Context) {
 	ok(c, a)
 }
 
+func (s *Server) reorderTickerAds(c *gin.Context) {
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	if len(req.IDs) == 0 {
+		fail(c, 400, fmt.Errorf("缺少排序列表"))
+		return
+	}
+	if err := s.store.ReorderTickerAds(req.IDs); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	s.ctrl.Ticker().NotifyChanged()
+	s.listTickerAds(c)
+}
+
 func (s *Server) deleteTickerAd(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err := s.store.DeleteTickerAd(id); err != nil {
@@ -1028,11 +1053,11 @@ func (s *Server) pushTickerAd(c *gin.Context) {
 // ---------- 互动按钮 ----------
 
 type interactionRequest struct {
-	Name      string `json:"name"`
-	Danmaku   string `json:"danmaku"`
-	AudioPath string `json:"audio_path"`
-	SortOrder *int   `json:"sort_order"`
-	Enabled   *bool  `json:"enabled"`
+	Name      string  `json:"name"`
+	Danmaku   string  `json:"danmaku"`
+	AudioPath *string `json:"audio_path"`
+	SortOrder *int    `json:"sort_order"`
+	Enabled   *bool   `json:"enabled"`
 }
 
 func normalizeInteractionAudio(path string) (string, error) {
@@ -1075,10 +1100,14 @@ func (s *Server) createInteraction(c *gin.Context) {
 		fail(c, 400, fmt.Errorf("按钮名称与弹幕内容不能为空"))
 		return
 	}
-	audio, err := normalizeInteractionAudio(req.AudioPath)
-	if err != nil {
-		fail(c, 400, err)
-		return
+	audio := ""
+	if req.AudioPath != nil {
+		var err error
+		audio, err = normalizeInteractionAudio(*req.AudioPath)
+		if err != nil {
+			fail(c, 400, err)
+			return
+		}
 	}
 	a := model.Interaction{Name: name, Danmaku: danmaku, AudioPath: audio, Enabled: true}
 	if req.SortOrder != nil {
@@ -1117,12 +1146,14 @@ func (s *Server) updateInteraction(c *gin.Context) {
 	if strings.TrimSpace(req.Danmaku) != "" {
 		a.Danmaku = strings.TrimSpace(req.Danmaku)
 	}
-	audio, err := normalizeInteractionAudio(req.AudioPath)
-	if err != nil {
-		fail(c, 400, err)
-		return
+	if req.AudioPath != nil {
+		audio, err := normalizeInteractionAudio(*req.AudioPath)
+		if err != nil {
+			fail(c, 400, err)
+			return
+		}
+		a.AudioPath = audio
 	}
-	a.AudioPath = audio
 	if req.SortOrder != nil {
 		a.SortOrder = *req.SortOrder
 	}
@@ -1212,6 +1243,7 @@ type customButtonRequest struct {
 	URL          string  `json:"url"`
 	Method       string  `json:"method"`
 	BodyTemplate *string `json:"body_template"`
+	Cooldown     *int    `json:"cooldown"`
 	SortOrder    *int    `json:"sort_order"`
 	Enabled      *bool   `json:"enabled"`
 }
@@ -1288,10 +1320,13 @@ func validateCustomButtonBodyTemplate(tpl string) error {
 	return nil
 }
 
-// customButtonVars 汇总当前可引用的系统变量，当前播放歌曲以播放状态为准，回退到队列首项
+// customButtonVars 汇总当前可引用的系统变量；仅当确有歌曲在播放（或暂停）时填充歌曲变量，
+// 空闲/广告模式下不返回最后一首歌的信息
 func (s *Server) customButtonVars(b model.CustomButton, operatorName, operatorAvatar string) (map[string]string, *model.Song) {
 	snap := s.ctrl.Snapshot()
 	now := time.Now()
+	// 队列为空、广告模式或未处于播放/暂停状态时，视为没有歌曲在播放
+	songActive := !snap.AdMode && len(snap.Queue) > 0 && (snap.State.Playing || snap.State.Paused)
 	vars := map[string]string{
 		"button_id":            strconv.FormatInt(b.ID, 10),
 		"button_name":          b.Name,
@@ -1307,9 +1342,9 @@ func (s *Server) customButtonVars(b model.CustomButton, operatorName, operatorAv
 		"time":                 now.Format("15:04:05"),
 		"queue_length":         strconv.Itoa(len(snap.Queue)),
 		"ad_mode":              strconv.FormatBool(snap.AdMode),
-		"progress":             fmt.Sprintf("%.0f", snap.State.Progress),
-		"progress_exact":       strconv.FormatFloat(snap.State.Progress, 'f', -1, 64),
-		"duration":             fmt.Sprintf("%.0f", snap.State.Duration),
+		"progress":             "0",
+		"progress_exact":       "0",
+		"duration":             "0",
 		"volume":               strconv.FormatFloat(snap.State.Volume, 'f', 2, 64),
 		"role":                 snap.State.Role,
 		"playing":              strconv.FormatBool(snap.State.Playing),
@@ -1317,6 +1352,11 @@ func (s *Server) customButtonVars(b model.CustomButton, operatorName, operatorAv
 		"connected":            strconv.FormatBool(snap.State.Connected),
 		"song_added_by":        "",
 		"song_added_by_avatar": "",
+	}
+	if songActive {
+		vars["progress"] = fmt.Sprintf("%.0f", snap.State.Progress)
+		vars["progress_exact"] = strconv.FormatFloat(snap.State.Progress, 'f', -1, 64)
+		vars["duration"] = fmt.Sprintf("%.0f", snap.State.Duration)
 	}
 	if snap.State.Volume > 0 {
 		vars["volume_percent"] = strconv.Itoa(int(snap.State.Volume*100 + 0.5))
@@ -1331,21 +1371,23 @@ func (s *Server) customButtonVars(b model.CustomButton, operatorName, operatorAv
 	}
 
 	var curItem, nextItem *model.QueueItem
-	for i := range snap.Queue {
-		it := &snap.Queue[i]
-		if (snap.State.CurrentSongID > 0 && it.SongID == snap.State.CurrentSongID) ||
-			(snap.State.CurrentSongMD5 != "" && it.SongMD5 == snap.State.CurrentSongMD5) {
-			curItem = it
-			if i+1 < len(snap.Queue) {
-				nextItem = &snap.Queue[i+1]
+	if songActive {
+		for i := range snap.Queue {
+			it := &snap.Queue[i]
+			if (snap.State.CurrentSongID > 0 && it.SongID == snap.State.CurrentSongID) ||
+				(snap.State.CurrentSongMD5 != "" && it.SongMD5 == snap.State.CurrentSongMD5) {
+				curItem = it
+				if i+1 < len(snap.Queue) {
+					nextItem = &snap.Queue[i+1]
+				}
+				break
 			}
-			break
 		}
-	}
-	if curItem == nil && len(snap.Queue) > 0 {
-		curItem = &snap.Queue[0]
-		if len(snap.Queue) > 1 {
-			nextItem = &snap.Queue[1]
+		if curItem == nil {
+			curItem = &snap.Queue[0]
+			if len(snap.Queue) > 1 {
+				nextItem = &snap.Queue[1]
+			}
 		}
 	}
 	var curSong *model.Song
@@ -1354,11 +1396,6 @@ func (s *Server) customButtonVars(b model.CustomButton, operatorName, operatorAv
 		vars["song_added_by_avatar"] = curItem.AddedByAvatar
 		if curItem.Song != nil {
 			curSong = curItem.Song
-		}
-	}
-	if curSong == nil && snap.State.CurrentSongID > 0 {
-		if so, err := s.store.GetSong(snap.State.CurrentSongID); err == nil {
-			curSong = &so
 		}
 	}
 	if curSong != nil {
@@ -1505,6 +1542,9 @@ func (s *Server) createCustomButton(c *gin.Context) {
 			return
 		}
 	}
+	if req.Cooldown != nil {
+		b.Cooldown = *req.Cooldown
+	}
 	if req.SortOrder != nil {
 		b.SortOrder = *req.SortOrder
 	}
@@ -1561,6 +1601,9 @@ func (s *Server) updateCustomButton(c *gin.Context) {
 		}
 		b.BodyTemplate = tpl
 	}
+	if req.Cooldown != nil {
+		b.Cooldown = *req.Cooldown
+	}
 	if req.SortOrder != nil {
 		b.SortOrder = *req.SortOrder
 	}
@@ -1581,6 +1624,9 @@ func (s *Server) deleteCustomButton(c *gin.Context) {
 		fail(c, 500, err)
 		return
 	}
+	s.customCooldownMu.Lock()
+	delete(s.customCooldown, id)
+	s.customCooldownMu.Unlock()
 	s.ctrl.Sync()
 	ok(c, gin.H{"deleted": id})
 }
@@ -1599,6 +1645,22 @@ func (s *Server) triggerCustomButton(c *gin.Context) {
 	if !b.Enabled {
 		fail(c, 400, fmt.Errorf("该按钮已禁用"))
 		return
+	}
+	// 特控按钮冷却校验（全局，与互动按钮一致）
+	if b.Cooldown > 0 {
+		s.customCooldownMu.Lock()
+		now := time.Now()
+		if until, ok := s.customCooldown[b.ID]; ok && now.Before(until) {
+			wait := until.Sub(now)
+			s.customCooldownMu.Unlock()
+			c.JSON(http.StatusTooManyRequests, gin.H{
+				"error":       fmt.Sprintf("冷却中，%.1f 秒后再试", wait.Seconds()),
+				"retry_after": wait.Seconds(),
+			})
+			return
+		}
+		s.customCooldown[b.ID] = now.Add(time.Duration(b.Cooldown) * time.Second)
+		s.customCooldownMu.Unlock()
 	}
 	var req struct {
 		AddedBy       string `json:"added_by"`
