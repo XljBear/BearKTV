@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { get, put } from '../../shared/api'
+import { ref, watch, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { get, put, post } from '../../shared/api'
 import type { Song, Artist, AudioSource, MediaFile, BgVideo } from '../../shared/types'
 
 const props = defineProps<{ song: Song | null }>()
@@ -14,6 +14,50 @@ const fileBrowser = ref<{ open: boolean; dir: string; files: MediaFile[]; purpos
   open: false, dir: '', files: [], purpose: 'audio'
 })
 const saving = ref(false)
+
+// 歌手搜索选择器
+const pickerRef = ref<HTMLElement | null>(null)
+const artistInputRef = ref<HTMLInputElement | null>(null)
+const artistQuery = ref('')
+const artistOpen = ref(false)
+const artistActive = ref(0)
+const artistLimit = 200
+const creatingArtist = ref(false)
+
+const selectedArtists = computed<Artist[]>(() => {
+  if (!form.value) return []
+  const map = new Map(artists.value.map(a => [a.id, a]))
+  return form.value.artist_ids.map(id => map.get(id)).filter((a): a is Artist => !!a)
+})
+
+const matchedArtists = computed<Artist[]>(() => {
+  const terms = artistQuery.value.trim().toLowerCase().split(/[\s,，、]+/).filter(Boolean)
+  if (!terms.length) return artists.value
+  return artists.value.filter(a => {
+    const name = a.name.toLowerCase()
+    const initial = (a.initial || '').toLowerCase()
+    return terms.every(t => name.indexOf(t) >= 0 || initial.indexOf(t) >= 0)
+  })
+})
+
+const visibleArtists = computed(() => matchedArtists.value.slice(0, artistLimit))
+const hiddenArtistCount = computed(() => Math.max(0, matchedArtists.value.length - artistLimit))
+const canCreateArtist = computed(() => {
+  const name = artistQuery.value.trim()
+  return !!name && !artists.value.some(a => a.name.toLowerCase() === name.toLowerCase())
+})
+
+watch(artistQuery, () => { artistActive.value = 0; artistOpen.value = true })
+watch(artistActive, async () => {
+  await nextTick()
+  pickerRef.value?.querySelector('.ap-option.active')?.scrollIntoView({ block: 'nearest' })
+})
+
+function onDocMouseDown(e: MouseEvent) {
+  if (pickerRef.value && !pickerRef.value.contains(e.target as Node)) artistOpen.value = false
+}
+onMounted(() => document.addEventListener('mousedown', onDocMouseDown))
+onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMouseDown))
 
 async function init() {
   if (!props.song) { form.value = null; return }
@@ -35,6 +79,47 @@ function toggleArtist(id: number) {
   const idx = form.value.artist_ids.indexOf(id)
   if (idx >= 0) form.value.artist_ids.splice(idx, 1)
   else form.value.artist_ids.push(id)
+}
+
+function clearArtists() {
+  if (form.value) form.value.artist_ids = []
+}
+
+function onArtistKeydown(e: KeyboardEvent) {
+  if (!artistOpen.value) {
+    if (e.key === 'ArrowDown' || e.key === 'Enter') { artistOpen.value = true; e.preventDefault() }
+    return
+  }
+  const list = visibleArtists.value
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    artistActive.value = Math.min(artistActive.value + 1, Math.max(0, list.length - 1))
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    artistActive.value = Math.max(artistActive.value - 1, 0)
+  } else if (e.key === 'Enter') {
+    e.preventDefault()
+    if (list[artistActive.value]) toggleArtist(list[artistActive.value].id)
+    else if (canCreateArtist.value) createArtist()
+  } else if (e.key === 'Escape') {
+    artistOpen.value = false
+    artistInputRef.value?.blur()
+  }
+}
+
+async function createArtist() {
+  const name = artistQuery.value.trim()
+  if (!name || !form.value || creatingArtist.value) return
+  creatingArtist.value = true
+  try {
+    const created = await post<Artist>('/api/admin/artists', { name })
+    artists.value.push(created)
+    artists.value.sort((a, b) => (a.initial || '').localeCompare(b.initial || '') || a.name.localeCompare(b.name, 'zh-CN'))
+    if (form.value.artist_ids.indexOf(created.id) < 0) form.value.artist_ids.push(created.id)
+    artistQuery.value = ''
+    artistOpen.value = true
+    emit('notify', '已新建并选中歌手「' + created.name + '」')
+  } catch (e: any) { emit('notify', e.message) } finally { creatingArtist.value = false }
 }
 
 function toggleLanguage(l: string) {
@@ -141,14 +226,40 @@ async function save() {
         </div>
 
         <div class="field">
-          <label>歌手（可多选）</label>
-          <div class="check-grid">
-            <button v-for="a in artists" :key="a.id" class="check-chip"
-              :class="{ on: form.artist_ids.indexOf(a.id) >= 0 }" @click="toggleArtist(a.id)">
-              {{ a.name }}
-            </button>
+          <label>歌手（可多选 · 支持中文 / 英文 / 拼音首字母检索）</label>
+          <div class="artist-picker" ref="pickerRef">
+            <div class="ap-selected" v-if="selectedArtists.length">
+              <span class="ap-tag" v-for="a in selectedArtists" :key="a.id">
+                {{ a.name }}
+                <button type="button" title="移除" @click="toggleArtist(a.id)">✕</button>
+              </span>
+            </div>
+            <div class="ap-input-row">
+              <input ref="artistInputRef" v-model="artistQuery" type="text"
+                placeholder="输入歌手名或拼音首字母检索，如 zjl / 周杰伦"
+                @focus="artistOpen = true" @keydown="onArtistKeydown" />
+              <button type="button" class="ap-clear" v-if="form.artist_ids.length" @click="clearArtists">清空已选</button>
+            </div>
+            <div class="ap-dropdown" v-if="artistOpen">
+              <div class="ap-list" v-if="visibleArtists.length">
+                <button type="button" class="ap-option" v-for="(a, i) in visibleArtists" :key="a.id"
+                  :class="{ on: form.artist_ids.indexOf(a.id) >= 0, active: i === artistActive }"
+                  @mousemove="artistActive = i" @mousedown.prevent="toggleArtist(a.id)">
+                  <span class="ap-check">{{ form.artist_ids.indexOf(a.id) >= 0 ? '✓' : '' }}</span>
+                  <span class="ap-name">{{ a.name }}</span>
+                  <span class="ap-count" v-if="a.song_count">{{ a.song_count }} 首</span>
+                </button>
+              </div>
+              <div class="ap-empty" v-else>没有匹配的歌手</div>
+              <div class="ap-foot">
+                <button type="button" class="ap-create" v-if="canCreateArtist" :disabled="creatingArtist"
+                  @mousedown.prevent="createArtist">+ 新建歌手「{{ artistQuery.trim() }}」并选中</button>
+                <span class="hint" v-else>共 {{ artists.length }} 位歌手 · 点击列表可勾选/取消</span>
+                <span class="hint" v-if="hiddenArtistCount > 0">还有 {{ hiddenArtistCount }} 位未显示，请继续输入缩小范围</span>
+              </div>
+            </div>
           </div>
-          <span class="hint" v-if="!artists.length">暂无歌手，请先到「歌手管理」创建</span>
+          <span class="hint" v-if="!artists.length">暂无歌手，可直接输入名字新建，或到「歌手管理」创建</span>
         </div>
 
         <div class="field">

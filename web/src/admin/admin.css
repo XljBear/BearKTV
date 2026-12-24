@@ -57,6 +57,35 @@ table.data tr:hover td { background: rgba(255,255,255,.025); }
 .check-grid { display: flex; flex-wrap: wrap; gap: 8px; }
 .check-chip { padding: 7px 12px; border-radius: 8px; background: #0e1223; border: 1px solid var(--line); font-size: 13px; }
 .check-chip.on { background: rgba(245,196,107,.18); border-color: var(--gold); color: var(--gold); }
+/* 歌曲编辑 · 可搜索歌手多选器 */
+.artist-picker { border: 1px solid var(--line); border-radius: 10px; background: #0e1223; padding: 10px; }
+.artist-picker:focus-within { border-color: var(--gold); }
+.ap-selected { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.ap-tag { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 7px;
+  background: rgba(245,196,107,.16); border: 1px solid rgba(245,196,107,.4); color: var(--gold); font-size: 12px; }
+.ap-tag button { color: var(--gold); opacity: .75; font-size: 11px; padding: 0 2px; }
+.ap-tag button:hover { opacity: 1; }
+.ap-input-row { display: flex; align-items: center; gap: 8px; }
+.ap-input-row input { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid var(--line); color: var(--text); }
+.ap-clear { font-size: 12px; color: var(--muted); white-space: nowrap; padding: 4px 6px; }
+.ap-clear:hover { color: var(--gold); }
+.ap-dropdown { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.ap-list { max-height: 230px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.ap-option { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 7px 10px; border-radius: 7px; font-size: 13px; color: var(--text); }
+.ap-option:hover, .ap-option.active { background: rgba(255,255,255,.06); }
+.ap-option.on { color: var(--gold); background: rgba(245,196,107,.1); }
+.ap-check { width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex-shrink: 0; }
+.ap-option.on .ap-check { border-color: var(--gold); background: rgba(245,196,107,.2); }
+.ap-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-count { font-size: 11px; color: var(--muted); }
+.ap-empty { padding: 14px 8px; text-align: center; color: var(--muted); font-size: 12px; }
+.ap-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ap-create { color: var(--gold); font-size: 12px; padding: 5px 10px; border-radius: 7px;
+  background: rgba(245,196,107,.12); border: 1px solid rgba(245,196,107,.35); }
+.ap-create:hover { background: rgba(245,196,107,.22); }
 .track-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #0e1223;
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .track-box .tname { flex: 1; min-width: 160px; font-size: 13px; }
