@@ -12,20 +12,20 @@ WORKDIR /src/server
 COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
+# 将前端产物注入 Go embed 目录，网页随二进制一起编译
+COPY --from=webbuild /src/web/dist ./internal/api/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/homektv ./cmd/server
 
-# ---------- Stage 3: 运行镜像 ----------
+# ---------- Stage 3: 运行镜像（只需单个 Go 二进制，无需外部网页文件） ----------
 FROM alpine:3.21
 RUN apk add --no-cache ffmpeg ca-certificates tzdata \
-    && mkdir -p /var/lib/homektv /media /ads /tmp/homektv-prepare /app/web/dist
+    && mkdir -p /var/lib/homektv /media /ads /tmp/homektv-prepare
 COPY --from=gobuild /out/homektv /usr/local/bin/homektv
-COPY --from=webbuild /src/web/dist /app/web/dist
 
 ENV MEDIA_ROOT=/media \
     AD_DIR=/ads \
     DATA_DIR=/var/lib/homektv \
     PREPARE_DIR=/tmp/homektv-prepare \
-    WEB_DIST=/app/web/dist \
     ADDR=:8080 \
     PREPARE_COUNT=3 \
     PREPARE_WORKERS=2 \

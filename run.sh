@@ -32,7 +32,6 @@ export MEDIA_ROOT="${MEDIA_ROOT:-$ROOT/media}"
 export AD_DIR="${AD_DIR:-$ROOT/ads}"
 export DATA_DIR="${DATA_DIR:-$ROOT/data}"
 export PREPARE_DIR="${PREPARE_DIR:-$ROOT/.cache/prepare}"
-export WEB_DIST="$ROOT/web/dist"
 export ADDR="${ADDR:-:8080}"
 export ADMIN_USER="${ADMIN_USER:-admin}"
 export ADMIN_PASSWORD="${ADMIN_PASSWORD:-ktv123456}"
@@ -51,8 +50,18 @@ build_web() {
   (cd "$ROOT/web" && npm run build)
 }
 
+sync_embed_web() {
+  if [ ! -f "$ROOT/web/dist/index.html" ]; then
+    build_web
+  fi
+  echo "==> 同步网页产物到 Go embed 目录"
+  rm -rf "$ROOT/server/internal/api/dist"
+  cp -R "$ROOT/web/dist" "$ROOT/server/internal/api/dist"
+}
+
 build_server() {
-  echo "==> 编译 Go 后端"
+  sync_embed_web
+  echo "==> 编译 Go 后端（网页已通过 go:embed 打包进二进制）"
   (cd "$ROOT/server" && "$GO_BIN" build -o "$ROOT/bin/homektv" ./cmd/server)
 }
 
@@ -75,6 +84,7 @@ case "$MODE" in
     exec "$ROOT/bin/homektv"
     ;;
   dev)
+    sync_embed_web
     echo "==> 启动后端 (Go) :8080"
     (cd "$ROOT/server" && exec "$GO_BIN" run ./cmd/server) &
     BACKEND_PID=$!
@@ -89,9 +99,6 @@ case "$MODE" in
     wait "$BACKEND_PID" "$FRONTEND_PID"
     ;;
   start|"")
-    if [ ! -f "$WEB_DIST/index.html" ]; then
-      build_web
-    fi
     if [ ! -x "$ROOT/bin/homektv" ]; then
       build_server
     fi

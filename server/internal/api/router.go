@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -138,14 +139,21 @@ func (s *Server) Router() *gin.Engine {
 		}
 	}
 
-	// 前端三端页面（入口 HTML 禁用缓存，确保刷新总能拿到最新资源 hash）
-	dist := s.cfg.WebDistDir()
+	// 前端三端页面已通过 go:embed 打包进二进制（入口 HTML 禁用缓存，确保刷新总能拿到最新资源 hash）
+	webFS := WebFS()
 	servePage := func(c *gin.Context, name string) {
+		data, err := fs.ReadFile(webFS, name)
+		if err != nil {
+			c.String(http.StatusNotFound, "page not found: %s", name)
+			return
+		}
 		c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 		c.Header("Pragma", "no-cache")
-		c.File(filepath.Join(dist, name))
+		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 	}
-	r.Static("/assets", filepath.Join(dist, "assets"))
+	if assetsFS, err := fs.Sub(webFS, "assets"); err == nil {
+		r.StaticFS("/assets", http.FS(assetsFS))
+	}
 	r.GET("/", func(c *gin.Context) { servePage(c, "index.html") })
 	r.GET("/mobile", func(c *gin.Context) { servePage(c, "index.html") })
 	r.GET("/admin", func(c *gin.Context) { servePage(c, "admin.html") })

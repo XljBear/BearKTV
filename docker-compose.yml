@@ -13,7 +13,6 @@ services:
       AD_DIR: /ads
       DATA_DIR: /var/lib/homektv
       PREPARE_DIR: /tmp/homektv-prepare
-      WEB_DIST: /app/web/dist
       PREPARE_COUNT: 3
       PREPARE_WORKERS: 2
       TZ: Asia/Shanghai

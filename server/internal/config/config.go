@@ -133,16 +133,3 @@ func absHash(s string) string {
 
 func (c *Config) DBPath() string    { return filepath.Join(c.DataDir, "ktv.db") }
 func (c *Config) UploadDir() string { return filepath.Join(c.DataDir, "uploads") }
-
-func (c *Config) WebDistDir() string {
-	if v := strings.TrimSpace(os.Getenv("WEB_DIST")); v != "" {
-		return v
-	}
-	candidates := []string{"./web/dist", "../web/dist", "/app/web/dist"}
-	for _, p := range candidates {
-		if _, err := os.Stat(filepath.Join(p, "index.html")); err == nil {
-			return p
-		}
-	}
-	return candidates[0]
-}
