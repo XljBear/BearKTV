@@ -8,12 +8,32 @@ const newPassword = ref('')
 const saving = ref(false)
 const prepareCount = ref(6)
 const preparingSave = ref(false)
+const ffmpegPath = ref('')
+const ffmpegBin = ref('')
+const ffprobeBin = ref('')
+const ffmpegSave = ref(false)
 
 async function loadSettings() {
   try {
-    const res = await get<{ prepare_count: number }>('/api/admin/settings')
+    const res = await get<{ prepare_count: number; ffmpeg_path: string; ffmpeg_bin: string; ffprobe_bin: string }>('/api/admin/settings')
     prepareCount.value = res.prepare_count || 6
+    ffmpegPath.value = res.ffmpeg_path || ''
+    ffmpegBin.value = res.ffmpeg_bin || ''
+    ffprobeBin.value = res.ffprobe_bin || ''
   } catch (e: any) { emit('notify', e.message) }
+}
+
+async function saveFFmpegPath() {
+  ffmpegSave.value = true
+  try {
+    const res = await put<{ ffmpeg_path: string; ffmpeg_bin: string; ffprobe_bin: string }>('/api/admin/settings', {
+      ffmpeg_path: ffmpegPath.value.trim()
+    })
+    ffmpegPath.value = res.ffmpeg_path || ''
+    ffmpegBin.value = res.ffmpeg_bin || ''
+    ffprobeBin.value = res.ffprobe_bin || ''
+    emit('notify', '已保存，后续转码立即使用新的 ffmpeg')
+  } catch (e: any) { emit('notify', e.message) } finally { ffmpegSave.value = false }
 }
 
 async function savePrepareCount() {
@@ -63,6 +83,24 @@ async function changePassword() {
           </div>
         </div>
         <div class="hint">服务端会提前把队列前 N 首用 ffmpeg 转为 HLS 多音轨缓存；有曲目插队或置顶时会立即处理，无需等待下一轮。保存后即时生效。</div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">ffmpeg 程序位置</h3>
+        <div class="field" style="margin-bottom:12px">
+          <label>ffmpeg 可执行文件路径（留空使用默认 PATH）</label>
+          <div style="display:flex;gap:8px">
+            <input v-model="ffmpegPath" placeholder="例如 /usr/local/bin/ffmpeg 或 C:\ffmpeg\bin\ffmpeg.exe" />
+            <button class="gold-btn" :disabled="ffmpegSave" @click="saveFFmpegPath">
+              {{ ffmpegSave ? '校验中...' : '保存' }}
+            </button>
+          </div>
+        </div>
+        <div class="hint" style="line-height:1.7">
+          当前生效：ffmpeg <code>{{ ffmpegBin || 'ffmpeg' }}</code><br />
+          ffprobe <code>{{ ffprobeBin || 'ffprobe' }}</code><br />
+          保存时会实际执行校验，路径无效会提示失败；同目录下的 ffprobe 会一并使用。留空保存恢复默认，保存后无需重启。
+        </div>
       </div>
     </div>
   </div>

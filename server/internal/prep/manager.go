@@ -272,7 +272,7 @@ func (m *Manager) prepare(song model.Song) (Prepared, error) {
 	if err != nil {
 		return Prepared{}, err
 	}
-	probe, err := ffmpeg.Probe(m.cfg.FFprobe, abs)
+	probe, err := ffmpeg.Probe(m.cfg.FFprobeBin(), abs)
 	if err != nil {
 		return Prepared{}, err
 	}
@@ -455,7 +455,7 @@ func (m *Manager) runFFmpeg(workDir string, args []string) error {
 			return fmt.Errorf("mkdir %s: %w", workDir, err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		cmd := exec.CommandContext(ctx, m.cfg.FFmpeg, args...)
+		cmd := exec.CommandContext(ctx, m.cfg.FFmpegBin(), args...)
 		cmd.Dir = workDir
 		out, err = cmd.CombinedOutput()
 		cancel()

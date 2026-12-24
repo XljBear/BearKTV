@@ -33,6 +33,13 @@ func main() {
 	}
 	defer store.Close()
 
+	// 读取后台配置的 ffmpeg 可执行文件位置（为空则使用环境变量或 PATH）
+	if saved := store.GetSetting("ffmpeg_path"); saved != "" {
+		if _, err := cfg.SetFFmpegPath(saved); err != nil {
+			fmt.Fprintf(os.Stderr, "警告: 已保存的 ffmpeg 路径不可用（%s），改用默认 ffmpeg: %v\n", saved, err)
+		}
+	}
+
 	authMgr := auth.New(cfg.JWTSecret, cfg.AdminUser, cfg.AuthEnabled)
 	hub := ws.NewHub()
 	ctrl := queue.New(cfg, store, hub)

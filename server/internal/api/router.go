@@ -328,7 +328,7 @@ func (s *Server) probe(c *gin.Context) {
 		fail(c, 400, err)
 		return
 	}
-	p, err := ffmpeg.Probe(s.cfg.FFprobe, abs)
+	p, err := ffmpeg.Probe(s.cfg.FFprobeBin(), abs)
 	if err != nil {
 		fail(c, 500, err)
 		return
@@ -356,23 +356,46 @@ func (s *Server) startScan(c *gin.Context) {
 }
 
 func (s *Server) adminSettings(c *gin.Context) {
-	ok(c, gin.H{"prepare_count": s.ctrl.PrepareCount()})
+	ok(c, gin.H{
+		"prepare_count": s.ctrl.PrepareCount(),
+		"ffmpeg_path":   s.store.GetSetting("ffmpeg_path"),
+		"ffmpeg_bin":    s.cfg.FFmpegBin(),
+		"ffprobe_bin":   s.cfg.FFprobeBin(),
+	})
 }
 
 func (s *Server) updateAdminSettings(c *gin.Context) {
 	var req struct {
-		PrepareCount *int `json:"prepare_count"`
+		PrepareCount *int    `json:"prepare_count"`
+		FFmpegPath   *string `json:"ffmpeg_path"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.PrepareCount == nil {
-		fail(c, 400, errors.New("缺少 prepare_count"))
+	if err := c.ShouldBindJSON(&req); err != nil || (req.PrepareCount == nil && req.FFmpegPath == nil) {
+		fail(c, 400, errors.New("缺少可更新的设置项"))
 		return
 	}
-	n, err := s.ctrl.SetPrepareCount(*req.PrepareCount)
-	if err != nil {
-		fail(c, 400, err)
-		return
+	if req.PrepareCount != nil {
+		if _, err := s.ctrl.SetPrepareCount(*req.PrepareCount); err != nil {
+			fail(c, 400, err)
+			return
+		}
 	}
-	ok(c, gin.H{"prepare_count": n})
+	if req.FFmpegPath != nil {
+		resolved, err := s.cfg.SetFFmpegPath(*req.FFmpegPath)
+		if err != nil {
+			fail(c, 400, err)
+			return
+		}
+		if err := s.store.SetSetting("ffmpeg_path", resolved); err != nil {
+			fail(c, 500, err)
+			return
+		}
+	}
+	ok(c, gin.H{
+		"prepare_count": s.ctrl.PrepareCount(),
+		"ffmpeg_path":   s.store.GetSetting("ffmpeg_path"),
+		"ffmpeg_bin":    s.cfg.FFmpegBin(),
+		"ffprobe_bin":   s.cfg.FFprobeBin(),
+	})
 }
 
 // ---------- API 回调配置 ----------
@@ -1860,7 +1883,7 @@ func (s *Server) uploadBgVideo(c *gin.Context) {
 		fail(c, 500, err)
 		return
 	}
-	probe, err := ffmpeg.Probe(s.cfg.FFprobe, abs)
+	probe, err := ffmpeg.Probe(s.cfg.FFprobeBin(), abs)
 	if err != nil || probe.VideoStream == nil {
 		_ = os.Remove(abs)
 		fail(c, 400, fmt.Errorf("无法解析视频流，请确认上传的是有效视频文件"))

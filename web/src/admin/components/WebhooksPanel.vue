@@ -11,7 +11,7 @@ const emit = defineEmits<{ (e: 'notify', msg: string): void }>()
 const events = [
   { key: 'song_enqueue', label: '歌曲点播事件', desc: '用户点歌时触发，包含歌曲信息、点歌人昵称/形象与队列长度' },
   { key: 'song_play', label: '歌曲播放事件', desc: '歌曲播放期间每秒触发一次，包含歌曲信息、当前播放秒数 progress、时长、音量与原唱/伴奏' },
-  { key: 'control', label: '包厢控制事件', desc: '播放/暂停/切歌/音量/静音/原唱伴奏/重唱时触发，包含操作人、动作与当前播放状态' }
+  { key: 'control', label: '包厢控制事件', desc: '播放/暂停/切歌/音量/静音/原唱伴奏/重唱，以及点击互动按钮（action 为 interaction，value 含互动名称、弹幕与音效）时触发，包含操作人、动作与当前播放状态' }
 ]
 const cfg = ref<HookConfig>({ enabled: false, urls: { song_enqueue: [], song_play: [], control: [] } })
 const saving = ref(false)

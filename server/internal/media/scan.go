@@ -189,7 +189,7 @@ func (s *Scanner) ImportFile(rel string, lrcByBase map[string]string) (model.Son
 	if err := s.store.UpsertFileIndex(sum, rel, info.Size()); err != nil {
 		return model.Song{}, err
 	}
-	probe, err := ffmpeg.Probe(s.cfg.FFprobe, abs)
+	probe, err := ffmpeg.Probe(s.cfg.FFprobeBin(), abs)
 	if err != nil {
 		return model.Song{}, err
 	}

@@ -68,7 +68,7 @@ func (s *AdScanner) Scan() (AdScanResult, error) {
 			res.Errors++
 			continue
 		}
-		probe, err := ffmpeg.Probe(s.cfg.FFprobe, abs)
+		probe, err := ffmpeg.Probe(s.cfg.FFprobeBin(), abs)
 		if err != nil {
 			res.Errors++
 			continue
