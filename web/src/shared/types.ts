@@ -47,6 +47,7 @@ export interface Song {
   accompaniment_track: number | null
   lrc_path: string
   lrc_text: string
+  bg_video_id: number
   play_count: number
   created_at: string
   updated_at: string
@@ -95,6 +96,20 @@ export interface Interaction {
   enabled: boolean
 }
 
+export interface BgVideo {
+  id: number
+  name: string
+  file_path: string
+  duration: number
+  width: number
+  height: number
+  file_size: number
+  sort_order: number
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
 export interface CustomButton {
   id: number
   name: string
@@ -114,7 +129,18 @@ export interface Snapshot {
   custom_buttons?: CustomButton[]
 }
 
+export interface MediaRoot {
+  id: number
+  path: string
+  enabled: boolean
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
 export interface ScanStatus {
+  root_id?: number
+  root_path?: string
   running: boolean
   scanned: number
   added: number

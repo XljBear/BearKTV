@@ -258,7 +258,7 @@ onMounted(refresh)
     <div class="modal-mask" v-if="manualPicker.open" @click.self="manualPicker.open = false">
       <div class="modal" style="max-width:600px">
         <div class="modal-head">
-          <h2>选择媒体文件 · /{{ manualPicker.dir }}</h2>
+          <h2>选择媒体文件 · {{ manualPicker.dir ? '/' + manualPicker.dir : '扫描目录' }}</h2>
           <button @click="manualPicker.open = false">✕</button>
         </div>
         <div class="modal-body">

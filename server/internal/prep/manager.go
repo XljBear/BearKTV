@@ -38,16 +38,16 @@ type meta struct {
 }
 
 type Manager struct {
-	cfg       *config.Config
-	store     *db.Store
-	URLPrefix    string // 静态访问前缀，默认 /prepared/，广告为 /prepared/ads/
+	cfg          *config.Config
+	store        *db.Store
+	URLPrefix    string                           // 静态访问前缀，默认 /prepared/，广告为 /prepared/ads/
 	PathResolver func(rel string) (string, error) // 相对路径解析器，默认曲库目录，广告用独立目录
-	busy      atomic.Int32
-	mu        sync.Mutex
-	jobs      chan prepJob
-	ready     map[string]Prepared
-	inflight  map[string]bool // 防止同一 MD5 并发重复转码，互相删除 .building 目录
-	onReady   func(md5 string)
+	busy         atomic.Int32
+	mu           sync.Mutex
+	jobs         chan prepJob
+	ready        map[string]Prepared
+	inflight     map[string]bool // 防止同一 MD5 并发重复转码，互相删除 .building 目录
+	onReady      func(md5 string)
 }
 
 type prepJob struct {
@@ -59,10 +59,10 @@ func NewManager(cfg *config.Config, store *db.Store, onReady func(md5 string)) *
 		cfg: cfg, store: store,
 		URLPrefix:    "/prepared/",
 		PathResolver: store.SongAbsPath,
-		jobs: make(chan prepJob, 32),
-		ready: map[string]Prepared{},
-		inflight: map[string]bool{},
-		onReady: onReady,
+		jobs:         make(chan prepJob, 32),
+		ready:        map[string]Prepared{},
+		inflight:     map[string]bool{},
+		onReady:      onReady,
 	}
 	for i := 0; i < cfg.Workers; i++ {
 		go m.worker()
@@ -156,7 +156,7 @@ func (m *Manager) buildPrepared(song model.Song) (Prepared, error) {
 	if err := json.Unmarshal(b, &mt); err != nil {
 		return Prepared{}, err
 	}
-	if mt.Fingerprint != fingerprint(song) {
+	if mt.Fingerprint != m.fingerprint(song) {
 		return Prepared{}, fmt.Errorf("stale cache")
 	}
 	return Prepared{
@@ -167,9 +167,16 @@ func (m *Manager) buildPrepared(song model.Song) (Prepared, error) {
 	}, nil
 }
 
-func fingerprint(song model.Song) string {
-	return fmt.Sprintf("%s|%s|%d|%v|%v|%s", song.MD5, song.FilePath, song.FileSize,
-		song.OriginalTrack, song.AccompanimentTrack, sourceKey(song))
+func (m *Manager) fingerprint(song model.Song) string {
+	orig, accomp := 0, 0
+	if song.OriginalTrack != nil {
+		orig = *song.OriginalTrack
+	}
+	if song.AccompanimentTrack != nil {
+		accomp = *song.AccompanimentTrack
+	}
+	return fmt.Sprintf("%s|%s|%d|%d|%d|%s", song.MD5, song.FilePath, song.FileSize,
+		orig, accomp, sourceKey(song))
 }
 
 func sourceKey(song model.Song) string {
@@ -289,14 +296,46 @@ func (m *Manager) prepare(song model.Song) (Prepared, error) {
 	}
 	durStr := strconv.FormatFloat(duration, 'f', 2, 64)
 
-	// 单次 ffmpeg 命令同时输出画面与两条音轨：共享同一解码时钟，三路首包 PTS 一致，
-	// 既保证音画严格对齐，又让 hls.js 切换音轨时无需重载视频流（不黑屏、不闪烁）
+	// 背景视频由大屏直接循环播放原始文件，此处只处理MV画面与音频，避免额外视频转码耗时
+	args := m.ffmpegArgs(song, abs, probe, durStr)
+	if err := m.runFFmpeg(tmp, args); err != nil {
+		return Prepared{}, fmt.Errorf("hls: %w", err)
+	}
+
+	master := "#EXTM3U\n#EXT-X-VERSION:3\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"原唱\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio_0.m3u8\"\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"伴奏\",DEFAULT=NO,AUTOSELECT=NO,URI=\"audio_1.m3u8\"\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=1200000,CODECS=\"avc1.4d401f,mp4a.40.2\",AUDIO=\"aac\"\n" +
+		"video.m3u8\n"
+	if err := os.WriteFile(filepath.Join(tmp, "master.m3u8"), []byte(master), 0o644); err != nil {
+		return Prepared{}, err
+	}
+	mb, _ := json.Marshal(meta{Fingerprint: m.fingerprint(song), PreparedAt: model.Now()})
+	if err := os.WriteFile(filepath.Join(tmp, ".meta"), mb, 0o644); err != nil {
+		return Prepared{}, err
+	}
+
+	_ = os.RemoveAll(final)
+	if err := os.Rename(tmp, final); err != nil {
+		return Prepared{}, err
+	}
+	return Prepared{
+		MD5:       song.MD5,
+		MasterURL: m.URLPrefix + song.MD5 + "/master.m3u8",
+		Tracks:    trackInfos(song),
+		Ready:     true,
+	}, nil
+}
+
+// ffmpegArgs 构造单次 ffmpeg 命令：同时输出画面与两条音轨，共享同一解码时钟，
+// 保证音画严格对齐，且 hls.js 切换音轨时无需重载视频流（不黑屏、不闪烁）
+func (m *Manager) ffmpegArgs(song model.Song, abs string, probe ffmpeg.ProbeResult, durStr string) []string {
 	isVideo := song.MediaType == "video" && probe.VideoStream != nil
 	args := []string{"-y"}
 	if isVideo {
 		args = append(args, "-i", abs) // 输入 0：视频
 	} else {
-		// 纯音频：生成静态底色画面（-t 必须放在 -i 之前作为输入选项，否则画面流无限生成）
+		// 纯音频：轻量静态底色占位画面（背景视频由大屏独立循环播放，不在此转码）
 		args = append(args, "-f", "lavfi", "-t", durStr, "-i", "color=c=0x0b0d17:s=640x360:r=5")
 	}
 	inputCount := 1
@@ -359,33 +398,7 @@ func (m *Manager) prepare(song model.Song) (Prepared, error) {
 		out = append(out, hlsArgs(fmt.Sprintf("audio_%d_%%04d.ts", i), fmt.Sprintf("audio_%d.m3u8", i))...)
 		args = append(args, out...)
 	}
-	if err := m.runFFmpeg(tmp, args); err != nil {
-		return Prepared{}, fmt.Errorf("hls: %w", err)
-	}
-
-	master := "#EXTM3U\n#EXT-X-VERSION:3\n" +
-		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"原唱\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio_0.m3u8\"\n" +
-		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"伴奏\",DEFAULT=NO,AUTOSELECT=NO,URI=\"audio_1.m3u8\"\n" +
-		"#EXT-X-STREAM-INF:BANDWIDTH=1200000,CODECS=\"avc1.4d401f,mp4a.40.2\",AUDIO=\"aac\"\n" +
-		"video.m3u8\n"
-	if err := os.WriteFile(filepath.Join(tmp, "master.m3u8"), []byte(master), 0o644); err != nil {
-		return Prepared{}, err
-	}
-	mb, _ := json.Marshal(meta{Fingerprint: fingerprint(song), PreparedAt: model.Now()})
-	if err := os.WriteFile(filepath.Join(tmp, ".meta"), mb, 0o644); err != nil {
-		return Prepared{}, err
-	}
-
-	_ = os.RemoveAll(final)
-	if err := os.Rename(tmp, final); err != nil {
-		return Prepared{}, err
-	}
-	return Prepared{
-		MD5:       song.MD5,
-		MasterURL: m.URLPrefix + song.MD5 + "/master.m3u8",
-		Tracks:    trackInfos(song),
-		Ready:     true,
-	}, nil
+	return args
 }
 
 type audioInput struct {

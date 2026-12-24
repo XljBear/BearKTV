@@ -119,12 +119,12 @@ onMounted(load)
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
         <input v-model="tempText" placeholder="临时推送内容，例如：生日快乐 · 祝王先生今晚玩得开心" @keyup.enter="pushTemp"
-          style="flex:1;min-width:240px;background:#0e1223;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:9px 12px;font-size:14px" />
+          style="flex:1;min-width:240px" />
         <button class="gold-btn" :disabled="pushing" @click="pushTemp">{{ pushing ? '推送中...' : '⚡ 推送临时内容' }}</button>
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <input v-model="newText" placeholder="添加常驻广告文字，例如：欢迎光临阿熊KTV · 祝大家欢唱愉快" @keyup.enter="add"
-          style="flex:1;min-width:240px;background:#0e1223;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:9px 12px;font-size:14px" />
+          style="flex:1;min-width:240px" />
         <button class="ghost-btn" @click="add">＋ 添加到列表</button>
       </div>
     </div>

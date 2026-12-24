@@ -5,6 +5,7 @@ import SongsPanel from './components/SongsPanel.vue'
 import ArtistsPanel from './components/ArtistsPanel.vue'
 import ScanPanel from './components/ScanPanel.vue'
 import AdsPanel from './components/AdsPanel.vue'
+import BgVideosPanel from './components/BgVideosPanel.vue'
 import TickerAdsPanel from './components/TickerAdsPanel.vue'
 import InteractionsPanel from './components/InteractionsPanel.vue'
 import WebhooksPanel from './components/WebhooksPanel.vue'
@@ -16,7 +17,7 @@ const username = ref('')
 const password = ref('')
 const err = ref('')
 const loading = ref(false)
-const page = ref<'songs' | 'artists' | 'scan' | 'ads' | 'ticker' | 'interaction' | 'custom' | 'webhooks' | 'settings'>('songs')
+const page = ref<'songs' | 'artists' | 'scan' | 'ads' | 'bgvideos' | 'ticker' | 'interaction' | 'custom' | 'webhooks' | 'settings'>('songs')
 const toastMsg = ref('')
 let toastTimer: number | null = null
 
@@ -82,6 +83,7 @@ onMounted(async () => {
       <button class="nav-btn" :class="{ active: page === 'artists' }" @click="page = 'artists'">◉ 歌手管理</button>
       <button class="nav-btn" :class="{ active: page === 'scan' }" @click="page = 'scan'">⤓ 目录扫描</button>
       <button class="nav-btn" :class="{ active: page === 'ads' }" @click="page = 'ads'">▶ 开屏广告</button>
+      <button class="nav-btn" :class="{ active: page === 'bgvideos' }" @click="page = 'bgvideos'">▤ 背景视频</button>
       <button class="nav-btn" :class="{ active: page === 'ticker' }" @click="page = 'ticker'">〰 滚动广告</button>
       <button class="nav-btn" :class="{ active: page === 'interaction' }" @click="page = 'interaction'">✦ 互动管理</button>
       <button class="nav-btn" :class="{ active: page === 'custom' }" @click="page = 'custom'">▣ 自定义按钮</button>
@@ -98,6 +100,7 @@ onMounted(async () => {
       <ArtistsPanel v-else-if="page === 'artists'" @notify="notify" />
       <ScanPanel v-else-if="page === 'scan'" @notify="notify" @go-songs="page = 'songs'" />
       <AdsPanel v-else-if="page === 'ads'" @notify="notify" />
+      <BgVideosPanel v-else-if="page === 'bgvideos'" @notify="notify" />
       <TickerAdsPanel v-else-if="page === 'ticker'" @notify="notify" />
       <InteractionsPanel v-else-if="page === 'interaction'" @notify="notify" />
       <CustomButtonsPanel v-else-if="page === 'custom'" @notify="notify" />

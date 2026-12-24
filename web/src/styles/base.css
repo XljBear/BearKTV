@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0b0d17;
   --bg2: #121629;
   --panel: #171c34;
@@ -19,6 +20,37 @@
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif; }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* 统一表单控件底色与文字色，避免部分浏览器/内核用白底覆盖继承的白色文字 */
+input, select, textarea {
+  background: #0e1223;
+  color: var(--text);
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
+  border: 1px solid var(--line);
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+input:focus, select:focus, textarea:focus { border-color: var(--gold); outline: none; }
+input[type="checkbox"], input[type="radio"], input[type="range"], input[type="file"], input[type="color"] {
+  background: none;
+  border: 0;
+  -webkit-text-fill-color: currentColor;
+  -webkit-appearance: auto;
+  appearance: auto;
+}
+select option { background: #0e1223; color: var(--text); -webkit-text-fill-color: var(--text); }
+input::placeholder, textarea::placeholder { color: var(--muted); -webkit-text-fill-color: var(--muted); opacity: 1; }
+input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus, input:-webkit-autofill:active,
+textarea:-webkit-autofill, select:-webkit-autofill {
+  background-color: #0e1223 !important;
+  background-image: none !important;
+  -webkit-box-shadow: 0 0 0 1000px #0e1223 inset !important;
+  -webkit-text-fill-color: var(--text) !important;
+  color: var(--text) !important;
+  caret-color: var(--text) !important;
+  transition: background-color 5000s ease-in-out 0s;
+}
 button { cursor: pointer; border: 0; background: none; }
 a { color: var(--gold); text-decoration: none; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { get, put } from '../../shared/api'
-import type { Song, Artist, AudioSource, MediaFile } from '../../shared/types'
+import type { Song, Artist, AudioSource, MediaFile, BgVideo } from '../../shared/types'
 
 const props = defineProps<{ song: Song | null }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', song: Song): void; (e: 'notify', msg: string): void }>()
 
 const form = ref<Song | null>(null)
 const artists = ref<Artist[]>([])
+const bgVideos = ref<BgVideo[]>([])
 const languages = ['国语', '粤语', '英语', '日语', '韩语', '闽南语', '其他']
 const fileBrowser = ref<{ open: boolean; dir: string; files: MediaFile[]; purpose: 'audio' | 'lrc' }>({
   open: false, dir: '', files: [], purpose: 'audio'
@@ -23,6 +24,8 @@ async function init() {
   if (!copy.audio_sources) copy.audio_sources = []
   form.value = copy
   try { artists.value = await get<Artist[]>('/api/artists') } catch (e: any) { emit('notify', e.message) }
+  try { bgVideos.value = (await get<BgVideo[]>('/api/admin/bg-videos') || []).filter(v => v.enabled) }
+  catch (e: any) { emit('notify', e.message) }
 }
 
 watch(() => props.song, init, { immediate: true })
@@ -108,7 +111,8 @@ async function save() {
       original_track: form.value.original_track,
       accompaniment_track: form.value.accompaniment_track,
       lrc_path: form.value.lrc_path,
-      lrc_text: form.value.lrc_text
+      lrc_text: form.value.lrc_text,
+      bg_video_id: form.value.bg_video_id || 0
     }
     const saved = await put<Song>('/api/admin/songs/' + form.value.id, body)
     emit('saved', saved)
@@ -181,6 +185,16 @@ async function save() {
           <div><button class="ghost-btn" @click="openBrowser('audio')">+ 从曲库添加音频文件</button></div>
         </div>
 
+        <div class="field" v-if="form.media_type === 'audio'">
+          <label>循环背景视频（仅纯音频歌曲生效）</label>
+          <select v-model.number="form.bg_video_id"
+            style="background:#0e1223;border:1px solid var(--line);border-radius:9px;padding:9px 11px;min-width:260px">
+            <option :value="0">自动分配（按素材顺序轮转）</option>
+            <option v-for="v in bgVideos" :key="v.id" :value="v.id">{{ v.name }} · {{ v.width }}×{{ v.height }}</option>
+          </select>
+          <span class="hint">未上传背景素材时仍显示深色静态底；可在「背景视频」页管理素材</span>
+        </div>
+
         <div class="field">
           <label>歌词 LRC（可选，扫描时默认匹配同名 .lrc）</label>
           <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
@@ -198,7 +212,7 @@ async function save() {
       <div class="modal-mask" v-if="fileBrowser.open" @click.self="fileBrowser.open = false">
         <div class="modal" style="max-width:560px">
           <div class="modal-head">
-            <h2>{{ fileBrowser.purpose === 'audio' ? '选择音频文件' : '选择 LRC 歌词' }} · /{{ fileBrowser.dir }}</h2>
+            <h2>{{ fileBrowser.purpose === 'audio' ? '选择音频文件' : '选择 LRC 歌词' }} · {{ fileBrowser.dir ? '/' + fileBrowser.dir : '扫描目录' }}</h2>
             <button @click="fileBrowser.open = false">✕</button>
           </div>
           <div class="modal-body">

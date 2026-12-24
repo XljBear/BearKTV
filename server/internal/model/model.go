@@ -60,6 +60,7 @@ type Song struct {
 	AccompanimentTrack *int          `json:"accompaniment_track"`
 	LRCPath            string        `json:"lrc_path"`
 	LRCText            string        `json:"lrc_text"`
+	BgVideoID          int64         `json:"bg_video_id"` // 纯音频歌曲指定的背景视频，0=自动分配
 	PlayCount          int           `json:"play_count"`
 	CreatedAt          string        `json:"created_at"`
 	UpdatedAt          string        `json:"updated_at"`
@@ -99,6 +100,31 @@ type Interaction struct {
 	Enabled   bool   `json:"enabled"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
+}
+
+// MediaRoot 曲库扫描根目录（支持多个只读目录）
+type MediaRoot struct {
+	ID        int64  `json:"id"`
+	Path      string `json:"path"`
+	Enabled   bool   `json:"enabled"`
+	SortOrder int    `json:"sort_order"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// BgVideo 纯音频歌曲循环播放的背景视频素材
+type BgVideo struct {
+	ID        int64   `json:"id"`
+	Name      string  `json:"name"`
+	FilePath  string  `json:"file_path"` // 相对 DATA_DIR，如 uploads/bg-videos/bg_xxx.mp4
+	Duration  float64 `json:"duration"`
+	Width     int     `json:"width"`
+	Height    int     `json:"height"`
+	FileSize  int64   `json:"file_size"`
+	SortOrder int     `json:"sort_order"`
+	Enabled   bool    `json:"enabled"`
+	CreatedAt string  `json:"created_at"`
+	UpdatedAt string  `json:"updated_at"`
 }
 
 // CustomButton 包厢控制自定义按钮：点击后由服务端调用配置的 API 地址

@@ -219,7 +219,7 @@ onMounted(load)
           <div class="form-grid">
             <label class="field">
               <label>请求方式</label>
-              <select v-model="form.method" style="background:#0e1223;border:1px solid var(--line);border-radius:9px;padding:9px 11px">
+              <select v-model="form.method">
                 <option value="POST">POST（JSON）</option>
                 <option value="GET">GET（Query）</option>
               </select>
@@ -229,7 +229,7 @@ onMounted(load)
           <label class="field" v-if="form.method === 'POST'">
             <label v-pre>POST 请求体模板（可选，JSON，支持 {{变量}}；留空使用默认负载）</label>
             <textarea v-model="form.body_template" @focus="activeField = 'body'" rows="5"
-              style="background:#0e1223;border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:#e9eefc;font-family:monospace;font-size:12px"
+              style="font-family:monospace;font-size:12px"
               :placeholder='`{"song":"${varToken("song_title")}","user":"${varToken("operator_name")}","progress":${varToken("progress")}}`'></textarea>
           </label>
           <div v-else class="hint" style="padding:6px 0" v-pre>

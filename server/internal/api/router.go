@@ -97,6 +97,10 @@ func (s *Server) Router() *gin.Engine {
 			admin.GET("/files", s.listFiles)
 			admin.GET("/lrc", s.readLRC)
 			admin.POST("/probe", s.probe)
+			admin.GET("/media-roots", s.listMediaRoots)
+			admin.POST("/media-roots", s.createMediaRoot)
+			admin.PUT("/media-roots/:id", s.updateMediaRoot)
+			admin.DELETE("/media-roots/:id", s.deleteMediaRoot)
 			admin.POST("/scan/start", s.startScan)
 			admin.GET("/scan/status", func(c *gin.Context) { c.JSON(200, s.scan.Status()) })
 			admin.GET("/settings", s.adminSettings)
@@ -122,6 +126,10 @@ func (s *Server) Router() *gin.Engine {
 			admin.POST("/interactions/upload-audio", s.uploadInteractionAudio)
 			admin.PUT("/interactions/:id", s.updateInteraction)
 			admin.DELETE("/interactions/:id", s.deleteInteraction)
+			admin.GET("/bg-videos", s.listBgVideos)
+			admin.POST("/bg-videos", s.uploadBgVideo)
+			admin.PUT("/bg-videos/:id", s.updateBgVideo)
+			admin.DELETE("/bg-videos/:id", s.deleteBgVideo)
 			admin.GET("/custom-buttons", s.listAdminCustomButtons)
 			admin.POST("/custom-buttons", s.createCustomButton)
 			admin.POST("/custom-buttons/:id/test", s.testCustomButton)
@@ -322,7 +330,12 @@ func (s *Server) probe(c *gin.Context) {
 }
 
 func (s *Server) startScan(c *gin.Context) {
-	if !s.scan.Start() {
+	var req struct {
+		RootID int64 `json:"root_id"`
+	}
+	// 允许空 body；传 root_id 时仅扫描该目录
+	_ = c.ShouldBindJSON(&req)
+	if !s.scan.Start(req.RootID) {
 		c.JSON(200, gin.H{"started": false, "message": "扫描正在进行中", "status": s.scan.Status()})
 		return
 	}
@@ -453,6 +466,7 @@ type songRequest struct {
 	AudioSources       []model.AudioSource `json:"audio_sources"`
 	LRCPath            string              `json:"lrc_path"`
 	LRCText            string              `json:"lrc_text"`
+	BgVideoID          *int64              `json:"bg_video_id"`
 }
 
 func (s *Server) manualAddSong(c *gin.Context) {
@@ -505,6 +519,9 @@ func (s *Server) manualAddSong(c *gin.Context) {
 	}
 	if req.LRCText != "" {
 		so.LRCText = req.LRCText
+	}
+	if req.BgVideoID != nil {
+		so.BgVideoID = *req.BgVideoID
 	}
 	if err := s.store.SaveSong(&so); err != nil {
 		fail(c, 500, err)
@@ -568,12 +585,17 @@ func (s *Server) updateSong(c *gin.Context) {
 	if req.LRCText != "" {
 		so.LRCText = req.LRCText
 	}
+	if req.BgVideoID != nil {
+		so.BgVideoID = *req.BgVideoID
+	}
 	if err := s.store.SaveSong(&so); err != nil {
 		fail(c, 500, err)
 		return
 	}
 	so, _ = s.store.GetSong(id)
+	s.ctrl.EnsurePrepared()
 	s.ctrl.Sync()
+	s.ctrl.BroadcastBgVideo()
 	ok(c, so)
 }
 
@@ -1599,6 +1621,266 @@ func (s *Server) testCustomButton(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{"tested": true, "button": b.Name})
+}
+
+// ---------- 多曲库扫描目录 ----------
+
+func (s *Server) listMediaRoots(c *gin.Context) {
+	list, err := s.store.ListMediaRoots(false)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ok(c, list)
+}
+
+func (s *Server) createMediaRoot(c *gin.Context) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	path := strings.TrimSpace(req.Path)
+	if path == "" {
+		fail(c, 400, errors.New("请填写目录绝对路径"))
+		return
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		fail(c, 400, err)
+		return
+	}
+	info, err := os.Stat(abs)
+	if err != nil || !info.IsDir() {
+		fail(c, 400, errors.New("目录不存在或不可访问"))
+		return
+	}
+	list, _ := s.store.ListMediaRoots(false)
+	for _, r := range list {
+		if r.Path == abs {
+			fail(c, 409, errors.New("该目录已添加"))
+			return
+		}
+	}
+	r := model.MediaRoot{Path: abs, Enabled: true, SortOrder: len(list)}
+	if err := s.store.SaveMediaRoot(&r); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ok(c, r)
+}
+
+func (s *Server) updateMediaRoot(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	r, err := s.store.GetMediaRoot(id)
+	if errors.Is(err, db.ErrNotFound) {
+		fail(c, 404, err)
+		return
+	}
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	var req struct {
+		Path      *string `json:"path"`
+		Enabled   *bool   `json:"enabled"`
+		SortOrder *int    `json:"sort_order"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	if req.Path != nil {
+		abs, err := filepath.Abs(strings.TrimSpace(*req.Path))
+		if err != nil {
+			fail(c, 400, err)
+			return
+		}
+		info, err := os.Stat(abs)
+		if err != nil || !info.IsDir() {
+			fail(c, 400, errors.New("目录不存在或不可访问"))
+			return
+		}
+		list, _ := s.store.ListMediaRoots(false)
+		for _, x := range list {
+			if x.ID != id && x.Path == abs {
+				fail(c, 409, errors.New("该目录已添加"))
+				return
+			}
+		}
+		r.Path = abs
+	}
+	if req.Enabled != nil {
+		r.Enabled = *req.Enabled
+	}
+	if req.SortOrder != nil {
+		r.SortOrder = *req.SortOrder
+	}
+	if err := s.store.SaveMediaRoot(&r); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ok(c, r)
+}
+
+func (s *Server) deleteMediaRoot(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	list, _ := s.store.ListMediaRoots(false)
+	if len(list) <= 1 {
+		fail(c, 400, errors.New("至少保留一个扫描目录"))
+		return
+	}
+	found := false
+	for _, r := range list {
+		if r.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		fail(c, 404, errors.New("目录不存在"))
+		return
+	}
+	if err := s.store.DeleteMediaRoot(id); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ok(c, gin.H{"deleted": id})
+}
+
+// ---------- 纯音频背景视频素材库 ----------
+
+func (s *Server) listBgVideos(c *gin.Context) {
+	list, err := s.store.ListBgVideos(false)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ok(c, list)
+}
+
+func (s *Server) uploadBgVideo(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 300<<20)
+	f, err := c.FormFile("file")
+	if err != nil {
+		fail(c, 400, err)
+		return
+	}
+	if f.Size > 300<<20 {
+		fail(c, 400, fmt.Errorf("背景视频不能超过 300MB"))
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(f.Filename))
+	switch ext {
+	case ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".ts":
+	default:
+		fail(c, 400, fmt.Errorf("仅支持 mp4/mov/mkv/webm/avi/m4v/ts 视频"))
+		return
+	}
+	dir := filepath.Join(s.cfg.UploadDir(), "bg-videos")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	name := fmt.Sprintf("bg_%d_%d%s", os.Getpid(), time.Now().UnixNano(), ext)
+	abs := filepath.Join(dir, name)
+	if err := c.SaveUploadedFile(f, abs); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	probe, err := ffmpeg.Probe(s.cfg.FFprobe, abs)
+	if err != nil || probe.VideoStream == nil {
+		_ = os.Remove(abs)
+		fail(c, 400, fmt.Errorf("无法解析视频流，请确认上传的是有效视频文件"))
+		return
+	}
+	displayName := strings.TrimSpace(c.PostForm("name"))
+	if displayName == "" {
+		displayName = strings.TrimSuffix(f.Filename, filepath.Ext(f.Filename))
+	}
+	if len(displayName) > 60 {
+		displayName = displayName[:60]
+	}
+	list, _ := s.store.ListBgVideos(false)
+	b := model.BgVideo{
+		Name: displayName, FilePath: "uploads/bg-videos/" + name,
+		Duration: probe.Duration, Width: probe.VideoStream.Width, Height: probe.VideoStream.Height,
+		FileSize: f.Size, SortOrder: len(list), Enabled: true,
+	}
+	if err := s.store.SaveBgVideo(&b); err != nil {
+		_ = os.Remove(abs)
+		fail(c, 500, err)
+		return
+	}
+	s.ctrl.Sync()
+	s.ctrl.BroadcastBgVideo()
+	ok(c, b)
+}
+
+func (s *Server) updateBgVideo(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	b, err := s.store.GetBgVideo(id)
+	if errors.Is(err, db.ErrNotFound) {
+		fail(c, 404, err)
+		return
+	}
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	var req struct {
+		Name      *string `json:"name"`
+		SortOrder *int    `json:"sort_order"`
+		Enabled   *bool   `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	if req.Name != nil {
+		if n := strings.TrimSpace(*req.Name); n != "" {
+			if len(n) > 60 {
+				n = n[:60]
+			}
+			b.Name = n
+		}
+	}
+	if req.SortOrder != nil {
+		b.SortOrder = *req.SortOrder
+	}
+	if req.Enabled != nil {
+		b.Enabled = *req.Enabled
+	}
+	if err := s.store.SaveBgVideo(&b); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	s.ctrl.Sync()
+	s.ctrl.BroadcastBgVideo()
+	ok(c, b)
+}
+
+func (s *Server) deleteBgVideo(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	b, err := s.store.GetBgVideo(id)
+	if errors.Is(err, db.ErrNotFound) {
+		fail(c, 404, err)
+		return
+	}
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	if err := s.store.DeleteBgVideo(id); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	_ = os.Remove(filepath.Join(s.cfg.DataDir, b.FilePath))
+	s.ctrl.Sync()
+	s.ctrl.BroadcastBgVideo()
+	ok(c, gin.H{"deleted": id})
 }
 
 func ok(c *gin.Context, data any) { c.JSON(200, data) }

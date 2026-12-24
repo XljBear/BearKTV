@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -23,13 +24,16 @@ type ScanStatus struct {
 	CurrentPath string `json:"current_path"`
 	StartedAt   string `json:"started_at"`
 	FinishedAt  string `json:"finished_at"`
+	RootID      int64  `json:"root_id"`
+	RootPath    string `json:"root_path"`
 }
 
 type Scanner struct {
-	cfg   *config.Config
-	store *db.Store
-	mu    sync.Mutex
-	stat  ScanStatus
+	cfg          *config.Config
+	store        *db.Store
+	mu           sync.Mutex
+	stat         ScanStatus
+	targetRootID int64
 }
 
 func NewScanner(cfg *config.Config, store *db.Store) *Scanner {
@@ -42,14 +46,26 @@ func (s *Scanner) Status() ScanStatus {
 	return s.stat
 }
 
-// Start 后台扫描只读曲库目录
-func (s *Scanner) Start() bool {
+// Start 后台扫描只读曲库目录；rootID > 0 时只扫描指定目录，否则扫描全部启用目录
+func (s *Scanner) Start(rootID int64) bool {
 	s.mu.Lock()
 	if s.stat.Running {
 		s.mu.Unlock()
 		return false
 	}
-	s.stat = ScanStatus{Running: true, StartedAt: model.Now()}
+	s.targetRootID = rootID
+	st := ScanStatus{Running: true, StartedAt: model.Now(), RootID: rootID}
+	if rootID > 0 {
+		if all, err := s.store.ListMediaRoots(false); err == nil {
+			for _, rt := range all {
+				if rt.ID == rootID {
+					st.RootPath = rt.Path
+					break
+				}
+			}
+		}
+	}
+	s.stat = st
 	s.mu.Unlock()
 	go s.run()
 	return true
@@ -64,15 +80,51 @@ func (s *Scanner) run() {
 		s.mu.Unlock()
 	}()
 
-	root, err := filepath.Abs(s.cfg.MediaRoot)
+	var roots []model.MediaRoot
+	var err error
+	if s.targetRootID > 0 {
+		all, e := s.store.ListMediaRoots(false)
+		if e != nil {
+			s.incError()
+			return
+		}
+		for _, rt := range all {
+			if rt.ID == s.targetRootID {
+				roots = append(roots, rt)
+				break
+			}
+		}
+		if len(roots) == 0 {
+			s.mu.Lock()
+			s.stat.RootPath = ""
+			s.mu.Unlock()
+			s.incError()
+			return
+		}
+	} else {
+		roots, err = s.store.ListMediaRoots(true)
+		if err != nil {
+			return
+		}
+	}
+	for _, rt := range roots {
+		s.scanRoot(rt)
+	}
+}
+
+func (s *Scanner) scanRoot(rt model.MediaRoot) {
+	root, err := filepath.Abs(rt.Path)
 	if err != nil {
+		s.incError()
 		return
 	}
 	if _, err := os.Stat(root); err != nil {
+		s.incError()
 		return
 	}
+	prefix := strconv.FormatInt(rt.ID, 10)
 
-	// 先收集 .lrc 与媒体文件
+	// 先收集 .lrc 与媒体文件，路径统一带 "<rootID>/" 前缀以区分不同根目录
 	lrcByBase := map[string]string{}
 	mediaFiles := []string{}
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -85,15 +137,16 @@ func (s *Scanner) run() {
 		}
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
+		prefixed := prefix + "/" + rel
 		ext := strings.ToLower(filepath.Ext(name))
 		if ext == ".lrc" {
 			if b, err := os.ReadFile(path); err == nil {
-				lrcByBase[baseKey(rel)] = string(b)
+				lrcByBase[baseKey(prefixed)] = string(b)
 			}
 			return nil
 		}
 		if ffmpeg.IsMedia(ext) {
-			mediaFiles = append(mediaFiles, rel)
+			mediaFiles = append(mediaFiles, prefixed)
 		}
 		return nil
 	})
@@ -101,14 +154,18 @@ func (s *Scanner) run() {
 	for _, rel := range mediaFiles {
 		s.mu.Lock()
 		s.stat.Scanned++
-		s.stat.CurrentPath = rel
+		s.stat.CurrentPath = rt.Path + "/" + strings.TrimPrefix(rel, prefix+"/")
 		s.mu.Unlock()
 		if _, err := s.ImportFile(rel, lrcByBase); err != nil {
-			s.mu.Lock()
-			s.stat.Errors++
-			s.mu.Unlock()
+			s.incError()
 		}
 	}
+}
+
+func (s *Scanner) incError() {
+	s.mu.Lock()
+	s.stat.Errors++
+	s.mu.Unlock()
 }
 
 func baseKey(rel string) string {
@@ -300,6 +357,21 @@ func (s *Scanner) findAudioSources(rel, mainMD5 string) []model.AudioSource {
 // ListFiles 只读浏览曲库目录，供后台手动添加时选文件
 func (s *Scanner) ListFiles(dir string) ([]map[string]any, error) {
 	rel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+dir)), "/")
+	if rel == "" {
+		// 根目录列表：用户先选扫描目录，再浏览其内部文件
+		roots, err := s.store.ListMediaRoots(false)
+		if err != nil {
+			return nil, err
+		}
+		out := []map[string]any{}
+		for _, r := range roots {
+			out = append(out, map[string]any{
+				"name": r.Path, "path": strconv.FormatInt(r.ID, 10),
+				"dir": true, "root": true, "enabled": r.Enabled,
+			})
+		}
+		return out, nil
+	}
 	abs, err := s.store.SongAbsPath(rel)
 	if err != nil {
 		return nil, err

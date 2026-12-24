@@ -144,6 +144,20 @@ func (c *Controller) Sync() {
 	c.hub.Broadcast(ws.Message{Type: "sync", Payload: c.Snapshot()})
 }
 
+// BroadcastBgVideo 背景素材变更时通知大屏立即换背景，不重载当前音频
+func (c *Controller) BroadcastBgVideo() {
+	st := c.loadState()
+	bgURL := ""
+	if st.CurrentSongID > 0 {
+		if so, err := c.store.GetSong(st.CurrentSongID); err == nil && so.MediaType == "audio" {
+			if bg, err := c.store.ResolveBgVideoForSong(so); err == nil && bg != nil {
+				bgURL = "/" + strings.TrimPrefix(bg.FilePath, "/")
+			}
+		}
+	}
+	c.hub.SendToRole("tv", ws.Message{Type: "command", Payload: map[string]any{"action": "bg_video", "value": bgURL}})
+}
+
 func (c *Controller) loadState() model.PlaybackState {
 	var st model.PlaybackState
 	_ = json.Unmarshal([]byte(c.store.GetSetting("state")), &st)
@@ -383,12 +397,21 @@ func (c *Controller) buildPlayPayload(head model.QueueItem, p prep.Prepared, st 
 	if role != "accompaniment" {
 		role = "original"
 	}
+	// 纯音频的背景视频只下发地址，由大屏独立循环播放，不参与服务端转码
+	bgURL := ""
+	if head.Song != nil && head.Song.MediaType == "audio" {
+		if bg, err := c.store.ResolveBgVideoForSong(*head.Song); err == nil && bg != nil {
+			bgURL = "/" + strings.TrimPrefix(bg.FilePath, "/")
+		}
+	}
 	return map[string]any{
 		"queue_id":        head.ID,
 		"song_id":         head.SongID,
 		"song_md5":        head.SongMD5,
 		"title":           head.Song.Title,
 		"artists":         head.Song.Artists,
+		"media_type":      head.Song.MediaType,
+		"bg_video_url":    bgURL,
 		"added_by":        head.AddedBy,
 		"added_by_avatar": head.AddedByAvatar,
 		"master_url":      p.MasterURL,

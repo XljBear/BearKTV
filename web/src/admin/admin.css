@@ -1,3 +1,15 @@
+/* 后台所有输入框统一圆角、内边距与字号（不影响手机端样式） */
+.admin-layout input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+.admin-layout select, .admin-layout textarea, .login-wrap input {
+  border-radius: 9px;
+  padding: 9px 11px;
+  font-size: 13px;
+}
+.admin-layout input[type="file"] { padding: 6px 10px; cursor: pointer; }
+.admin-layout input[type="file"]::file-selector-button, .admin-layout input[type="file"]::-webkit-file-upload-button {
+  background: rgba(245,196,107,.18); color: var(--gold); border: 1px solid rgba(245,196,107,.35);
+  border-radius: 6px; padding: 4px 10px; margin-right: 10px; font-size: 12px; cursor: pointer;
+}
 .admin-layout { display: flex; min-height: 100vh; }
 .sidebar { width: 210px; flex-shrink: 0; background: #0f1324; border-right: 1px solid var(--line);
   padding: 20px 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -11,8 +23,7 @@
 .page-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 .page-head h1 { margin: 0; font-size: 20px; }
 .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
-.toolbar input, .toolbar select { background: #0e1223; border: 1px solid var(--line); border-radius: 9px;
-  padding: 9px 12px; outline: none; font-size: 13px; }
+.toolbar input, .toolbar select { background: #0e1223; border: 1px solid var(--line); }
 .toolbar input:focus, .toolbar select:focus { border-color: var(--gold); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
 table.data { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -50,7 +61,7 @@ table.data tr:hover td { background: rgba(255,255,255,.025); }
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .track-box .tname { flex: 1; min-width: 160px; font-size: 13px; }
 .track-box .tmeta { font-size: 11px; color: var(--muted); }
-.track-box select { background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; font-size: 12px; }
+.track-box select { background: var(--panel2); border: 1px solid var(--line); }
 .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center;
   background: radial-gradient(60% 60% at 50% 20%, #2a2338 0%, #0b0d17 70%); }
 .login-card { width: 360px; background: var(--panel); border: 1px solid rgba(245,196,107,.25);
@@ -71,5 +82,4 @@ table.data tr:hover td { background: rgba(255,255,255,.025); }
 .file-browser .fb-row:hover { background: rgba(255,255,255,.05); }
 .file-browser .fb-row button { color: var(--gold); }
 .field-inline { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
-.field-inline input { width: 110px; background: #0e1223; border: 1px solid var(--line); border-radius: 8px;
-  color: var(--text); padding: 8px 10px; font-size: 14px; }
+.field-inline input { width: 110px; background: #0e1223; border: 1px solid var(--line); color: var(--text); }

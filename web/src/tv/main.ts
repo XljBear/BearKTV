@@ -14,13 +14,19 @@ interface PlayData {
   paused?: boolean
   title?: string
   artists?: { name: string; photo?: string }[]
+  media_type?: string
+  bg_video_url?: string
   added_by?: string
   added_by_avatar?: string
 }
 
 const video = document.getElementById('tv-video') as HTMLVideoElement
+const bgVideo = document.getElementById('tv-bg') as HTMLVideoElement
 const coverEl = document.getElementById('tv-cover') as HTMLDivElement
 const lyricEl = document.getElementById('tv-lyric') as HTMLDivElement
+const lrcStageEl = document.getElementById('tv-lrc-stage') as HTMLDivElement
+const lrcViewportEl = document.getElementById('tv-lrc-viewport') as HTMLDivElement
+const lrcListEl = document.getElementById('tv-lrc-list') as HTMLDivElement
 const qrBox = document.getElementById('tv-qr-box') as HTMLDivElement
 const qrImg = document.getElementById('tv-qr') as HTMLImageElement
 const tickerEl = document.getElementById('tv-ticker') as HTMLDivElement
@@ -61,6 +67,9 @@ let lastReport = 0
 let reconnectTimer: number | null = null
 let pendingPlay: PlayData | null = null
 let lrcLines: { time: number; text: string }[] = []
+let lrcLineEls: HTMLDivElement[] = []
+let lrcMode = false
+let lrcActiveIdx = -1
 let lastLyricIdx = -1
 let adMode = false
 let adList: any[] = []
@@ -125,6 +134,36 @@ function showCover(): void {
   coverTimer = window.setTimeout(hideCover, 1200)
 }
 
+// 纯音频背景视频独立循环播放，与主 HLS 音频分离；加载失败时自动隐藏回退静态底色
+function stopBgVideo(): void {
+  if (!bgVideo) return
+  try { bgVideo.pause(); bgVideo.removeAttribute('src'); bgVideo.load() } catch (e) { /* ignore */ }
+  bgVideo.style.display = 'none'
+}
+
+function playBgVideo(): void {
+  if (!bgVideo || bgVideo.style.display === 'none' || !bgVideo.getAttribute('src')) return
+  bgVideo.muted = true
+  try {
+    const p = bgVideo.play()
+    if (p && typeof p.catch === 'function') p.catch(function () {})
+  } catch (e) { /* ignore */ }
+}
+
+function startBgVideo(url: string): void {
+  if (!bgVideo || !url) { stopBgVideo(); return }
+  stopBgVideo()
+  bgVideo.src = url
+  bgVideo.muted = true
+  bgVideo.volume = 0
+  bgVideo.style.display = 'block'
+  playBgVideo()
+}
+
+if (bgVideo) {
+  bgVideo.addEventListener('error', function () { bgVideo.style.display = 'none' })
+}
+
 function loadScript(src: string, cb: () => void): void {
   const s = document.createElement('script')
   s.src = src
@@ -137,18 +176,76 @@ function parseLRC(text: string): void {
   lrcLines = []
   lastLyricIdx = -1
   if (!text) return
+  const tag = /\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]/g
   const lines = text.split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
-    const m = /\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\](.*)$/.exec(lines[i].trim())
-    if (m) {
+    const line = lines[i].trim()
+    const content = line.replace(tag, '').replace(/\[.*?\]/g, '').trim()
+    if (!content) continue
+    tag.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = tag.exec(line)) !== null) {
       const t = parseInt(m[1], 10) * 60 + parseFloat(m[2])
-      lrcLines.push({ time: t, text: m[3].replace(/\[.*?\]/g, '').trim() })
+      lrcLines.push({ time: t, text: content })
     }
   }
   lrcLines.sort(function (a, b) { return a.time - b.time })
 }
 
+// 纯音频且有 LRC 时进入全屏滚动歌词模式；视频歌曲保持原有单行歌词
+function setupLyrics(data: PlayData): void {
+  parseLRC(data.lrc || '')
+  lrcMode = data.media_type === 'audio' && lrcLines.length > 0
+  lrcActiveIdx = -1
+  lrcLineEls = []
+  if (lrcStageEl) lrcStageEl.style.display = 'none'
+  if (lrcListEl) lrcListEl.innerHTML = ''
+  if (lyricEl) lyricEl.style.display = 'none'
+  if (!lrcMode || !lrcListEl || !lrcStageEl) return
+  for (let i = 0; i < lrcLines.length; i++) {
+    const el = document.createElement('div')
+    el.className = 'tv-lrc-line'
+    el.textContent = lrcLines[i].text
+    lrcListEl.appendChild(el)
+    lrcLineEls.push(el)
+  }
+  lrcStageEl.style.display = 'block'
+  ;(lrcListEl.style as any).webkitTransition = 'none'
+  lrcListEl.style.transition = 'none'
+  updateLyricMode(true)
+  // 恢复平滑滚动动画，避免切歌时从旧位置滑入
+  void lrcListEl.offsetWidth
+  ;(lrcListEl.style as any).webkitTransition = ''
+  lrcListEl.style.transition = ''
+}
+
+function updateLyricMode(force: boolean): void {
+  if (!lrcMode || !lrcListEl || !lrcViewportEl || !lrcLineEls.length) return
+  const t = video.currentTime || 0
+  let idx = -1
+  for (let i = 0; i < lrcLines.length; i++) {
+    if (lrcLines[i].time <= t) idx = i
+    else break
+  }
+  if (idx === lrcActiveIdx && !force) return
+  lrcActiveIdx = idx
+  for (let j = 0; j < lrcLineEls.length; j++) {
+    let cls = 'tv-lrc-line'
+    if (j === idx) cls += ' active'
+    else if (j === idx - 1 || j === idx + 1) cls += ' near'
+    lrcLineEls[j].className = cls
+  }
+  const target = idx >= 0 ? lrcLineEls[idx] : lrcLineEls[0]
+  if (target) {
+    const h = lrcViewportEl.clientHeight || window.innerHeight || 1080
+    const y = Math.round(h / 2 - (target.offsetTop + target.offsetHeight / 2))
+    ;(lrcListEl.style as any).webkitTransform = 'translateY(' + y + 'px)'
+    lrcListEl.style.transform = 'translateY(' + y + 'px)'
+  }
+}
+
 function updateLyric(): void {
+  if (lrcMode) { updateLyricMode(false); return }
   if (!lrcLines.length || !lyricEl) return
   const t = video.currentTime || 0
   let idx = -1
@@ -407,6 +504,7 @@ function attachFullscreenGesture(): void {
       }
     }
     if (video.paused) tryPlay()
+    playBgVideo()
     report(true)
   }
   document.addEventListener('keydown', unlock)
@@ -429,8 +527,13 @@ function applySync(data: PlayData): void {
     if (target > 0 && isFinite(video.duration) && video.duration > 0) {
       try { video.currentTime = Math.min(target, Math.max(0, video.duration - 0.2)) } catch (e) { /* ignore */ }
     }
-    if (data.paused) video.pause()
-    else tryPlay()
+    if (data.paused) {
+      video.pause()
+      if (bgVideo) bgVideo.pause()
+    } else {
+      tryPlay()
+      playBgVideo()
+    }
     report(true)
   }
   for (var j = 0; j < events.length; j++) video.addEventListener(events[j], seekAndPlay)
@@ -451,13 +554,14 @@ function play(data: PlayData, isAd?: boolean): void {
     video.removeAttribute('poster')
   } catch (e) { /* ignore */ }
   showCover()
+  if (!isAd && data.bg_video_url) startBgVideo(data.bg_video_url)
+  else stopBgVideo()
   if (!isAd) showSongCard(data)
   desiredVolume = typeof data.volume === 'number' ? data.volume : 0.8
   video.volume = desiredVolume
   video.muted = false
   mutedFallback = false
-  parseLRC(data.lrc || '')
-  if (lyricEl) lyricEl.style.display = 'none'
+  setupLyrics(data)
 
   if (hls) {
     hls.destroy()
@@ -536,17 +640,19 @@ function handleCommand(action: string, value: any): void {
     case 'pause':
       if (adMode) break
       video.pause()
+      if (bgVideo) bgVideo.pause()
       report(true)
       break
     case 'resume':
       if (adMode) break
       tryPlay()
+      playBgVideo()
       report(true)
       break
     case 'toggle_play':
       if (adMode) break
-      if (video.paused) tryPlay()
-      else video.pause()
+      if (video.paused) { tryPlay(); playBgVideo() }
+      else { video.pause(); if (bgVideo) bgVideo.pause() }
       report(true)
       break
     case 'skip':
@@ -602,12 +708,20 @@ function handleCommand(action: string, value: any): void {
       adList = []
       hideCover()
       hideStatusToast()
+      lrcMode = false
+      if (lrcStageEl) lrcStageEl.style.display = 'none'
+      stopBgVideo()
       video.pause()
       video.removeAttribute('src')
       video.load()
       if (hls) { hls.destroy(); hls = null }
       current = null
       report(true)
+      break
+    case 'bg_video':
+      // 后台变更背景素材时即时切换，不重载当前音频
+      if (value) startBgVideo(String(value))
+      else stopBgVideo()
       break
     default:
       break
@@ -859,8 +973,8 @@ video.addEventListener('timeupdate', function () {
   updateLyric(); report(false); checkUpcomingRequest()
   if (coverEl && coverEl.style.display !== 'none' && video.currentTime > 0.1) hideCover()
 })
-video.addEventListener('play', function () { hideCover(); report(true) })
-video.addEventListener('playing', hideCover)
+video.addEventListener('play', function () { hideCover(); playBgVideo(); report(true) })
+video.addEventListener('playing', function () { hideCover(); playBgVideo() })
 video.addEventListener('pause', function () { report(true) })
 video.addEventListener('ended', function () {
   if (adMode) {

@@ -94,7 +94,7 @@ onMounted(load)
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px">
         <div v-for="(u, i) in (cfg.urls[ev.key] || [])" :key="i" style="display:flex;gap:8px">
           <input v-model="cfg.urls[ev.key][i]" :placeholder="'http://192.168.1.100:9000/' + ev.key"
-            style="flex:1;background:#0e1223;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:8px 12px;font-size:13px" />
+            style="flex:1" />
           <button class="ghost-btn" style="color:var(--danger)" @click="removeUrl(ev.key, i)">删除</button>
         </div>
         <div class="hint" v-if="!(cfg.urls[ev.key] || []).length">未配置回调地址</div>

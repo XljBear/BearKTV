@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS file_index (
   size INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS media_roots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL UNIQUE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS songs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   md5 TEXT NOT NULL UNIQUE,
@@ -101,6 +109,7 @@ CREATE TABLE IF NOT EXISTS songs (
   accompaniment_track INTEGER,
   lrc_path TEXT NOT NULL DEFAULT '',
   lrc_text TEXT NOT NULL DEFAULT '',
+  bg_video_id INTEGER NOT NULL DEFAULT 0,
   play_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -145,6 +154,19 @@ CREATE TABLE IF NOT EXISTS interactions (
   name TEXT NOT NULL,
   danmaku TEXT NOT NULL,
   audio_path TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bg_videos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  duration REAL NOT NULL DEFAULT 0,
+  width INTEGER NOT NULL DEFAULT 0,
+  height INTEGER NOT NULL DEFAULT 0,
+  file_size INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
@@ -210,8 +232,52 @@ CREATE TABLE IF NOT EXISTS custom_buttons (
 	}
 	rows.Close()
 	if !hasBodyTemplate {
-		_, err = s.Exec("ALTER TABLE custom_buttons ADD COLUMN body_template TEXT NOT NULL DEFAULT ''")
+		if _, err = s.Exec("ALTER TABLE custom_buttons ADD COLUMN body_template TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
 	}
+	// 旧库升级：歌曲增加背景视频绑定字段
+	rows, err = s.Query("PRAGMA table_info(songs)")
+	if err != nil {
+		return err
+	}
+	hasBgVideoID := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "bg_video_id" {
+			hasBgVideoID = true
+		}
+	}
+	rows.Close()
+	if !hasBgVideoID {
+		if _, err = s.Exec("ALTER TABLE songs ADD COLUMN bg_video_id INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	return s.ensureDefaultMediaRoot()
+}
+
+// ensureDefaultMediaRoot 首次启动时把 MEDIA_ROOT 注册为默认扫描目录，兼容旧配置
+func (s *Store) ensureDefaultMediaRoot() error {
+	var count int
+	if err := s.QueryRow("SELECT COUNT(*) FROM media_roots").Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	root, err := filepath.Abs(s.cfg.MediaRoot)
+	if err != nil {
+		return err
+	}
+	now := model.Now()
+	_, err = s.Exec(`INSERT INTO media_roots(path,enabled,sort_order,created_at,updated_at) VALUES(?,1,0,?,?)`, root, now, now)
 	return err
 }
 
@@ -461,7 +527,7 @@ func (s *Store) ResolvePathByMD5(md5 string) (string, bool) {
 
 const songColumns = `id,md5,title,initial,artist_ids,languages,media_type,file_path,file_name,file_ext,
 	file_size,duration,audio_tracks,audio_sources,original_track,accompaniment_track,lrc_path,lrc_text,
-	play_count,created_at,updated_at`
+	bg_video_id,play_count,created_at,updated_at`
 
 func scanSong(scanner interface{ Scan(...any) error }) (model.Song, error) {
 	var s model.Song
@@ -469,7 +535,7 @@ func scanSong(scanner interface{ Scan(...any) error }) (model.Song, error) {
 	var orig, accomp sql.NullInt64
 	err := scanner.Scan(&s.ID, &s.MD5, &s.Title, &s.Initial, &artistsJSON, &langsJSON, &s.MediaType,
 		&s.FilePath, &s.FileName, &s.FileExt, &s.FileSize, &s.Duration, &tracksJSON, &sourcesJSON,
-		&orig, &accomp, &s.LRCPath, &s.LRCText, &s.PlayCount, &s.CreatedAt, &s.UpdatedAt)
+		&orig, &accomp, &s.LRCPath, &s.LRCText, &s.BgVideoID, &s.PlayCount, &s.CreatedAt, &s.UpdatedAt)
 	if err != nil {
 		return s, err
 	}
@@ -669,10 +735,10 @@ func (s *Store) SaveSong(so *model.Song) error {
 		so.CreatedAt, so.UpdatedAt = now, now
 		res, err := s.Exec(`INSERT INTO songs(md5,title,initial,artist_ids,languages,media_type,file_path,file_name,
 			file_ext,file_size,duration,audio_tracks,audio_sources,original_track,accompaniment_track,lrc_path,lrc_text,
-			play_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			bg_video_id,play_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			so.MD5, so.Title, so.Initial, string(artistIDs), string(langs), so.MediaType, so.FilePath, so.FileName,
 			so.FileExt, so.FileSize, so.Duration, string(tracks), string(sources), nullInt(so.OriginalTrack),
-			nullInt(so.AccompanimentTrack), so.LRCPath, so.LRCText, so.PlayCount, now, now)
+			nullInt(so.AccompanimentTrack), so.LRCPath, so.LRCText, so.BgVideoID, so.PlayCount, now, now)
 		if err != nil {
 			return err
 		}
@@ -682,10 +748,10 @@ func (s *Store) SaveSong(so *model.Song) error {
 	so.UpdatedAt = now
 	_, err := s.Exec(`UPDATE songs SET title=?,initial=?,artist_ids=?,languages=?,media_type=?,file_path=?,
 		file_name=?,file_ext=?,file_size=?,duration=?,audio_tracks=?,audio_sources=?,original_track=?,
-		accompaniment_track=?,lrc_path=?,lrc_text=?,updated_at=? WHERE id=?`,
+		accompaniment_track=?,lrc_path=?,lrc_text=?,bg_video_id=?,updated_at=? WHERE id=?`,
 		so.Title, so.Initial, string(artistIDs), string(langs), so.MediaType, so.FilePath, so.FileName,
 		so.FileExt, so.FileSize, so.Duration, string(tracks), string(sources), nullInt(so.OriginalTrack),
-		nullInt(so.AccompanimentTrack), so.LRCPath, so.LRCText, now, so.ID)
+		nullInt(so.AccompanimentTrack), so.LRCPath, so.LRCText, so.BgVideoID, now, so.ID)
 	return err
 }
 
@@ -946,12 +1012,28 @@ func (s *Store) AdAbsPath(rel string) (string, error) {
 }
 
 // SongAbsPath 将相对路径解析为绝对文件路径，阻止越界访问
+// SongAbsPath 解析曲库相对路径：支持 "<rootID>/<相对路径>" 前缀定位到任意扫描根目录，
+// 无前缀的旧数据仍回退到默认 MEDIA_ROOT；单独传入 "<rootID>" 返回该根目录本身。
 func (s *Store) SongAbsPath(rel string) (string, error) {
-	root, err := filepath.Abs(s.cfg.MediaRoot)
+	rootStr := s.cfg.MediaRoot
+	sub := rel
+	if i := strings.IndexByte(rel, '/'); i > 0 {
+		if id, err := strconv.ParseInt(rel[:i], 10, 64); err == nil && id > 0 {
+			if r, err := s.GetMediaRoot(id); err == nil {
+				rootStr = r.Path
+				sub = rel[i+1:]
+			}
+		}
+	} else if id, err := strconv.ParseInt(rel, 10, 64); err == nil && id > 0 {
+		if r, err := s.GetMediaRoot(id); err == nil {
+			return filepath.Abs(r.Path)
+		}
+	}
+	root, err := filepath.Abs(rootStr)
 	if err != nil {
 		return "", err
 	}
-	clean := filepath.Clean("/" + filepath.ToSlash(rel))
+	clean := filepath.Clean("/" + filepath.ToSlash(sub))
 	abs := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(clean, "/")))
 	if abs != root && !strings.HasPrefix(abs, root+string(filepath.Separator)) {
 		return "", fmt.Errorf("invalid path")
@@ -1168,4 +1250,166 @@ func (s *Store) SaveCustomButton(b *model.CustomButton) error {
 func (s *Store) DeleteCustomButton(id int64) error {
 	_, err := s.Exec("DELETE FROM custom_buttons WHERE id=?", id)
 	return err
+}
+
+// ---------- BgVideos ----------
+
+const bgVideoColumns = "id,name,file_path,duration,width,height,file_size,sort_order,enabled,created_at,updated_at"
+
+func scanBgVideo(scanner interface{ Scan(...any) error }) (model.BgVideo, error) {
+	var b model.BgVideo
+	var en int
+	err := scanner.Scan(&b.ID, &b.Name, &b.FilePath, &b.Duration, &b.Width, &b.Height,
+		&b.FileSize, &b.SortOrder, &en, &b.CreatedAt, &b.UpdatedAt)
+	b.Enabled = en != 0
+	return b, err
+}
+
+func (s *Store) ListBgVideos(onlyEnabled bool) ([]model.BgVideo, error) {
+	q := "SELECT " + bgVideoColumns + " FROM bg_videos"
+	if onlyEnabled {
+		q += " WHERE enabled=1"
+	}
+	q += " ORDER BY sort_order ASC, id ASC"
+	rows, err := s.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.BgVideo{}
+	for rows.Next() {
+		b, err := scanBgVideo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetBgVideo(id int64) (model.BgVideo, error) {
+	b, err := scanBgVideo(s.QueryRow("SELECT "+bgVideoColumns+" FROM bg_videos WHERE id=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, ErrNotFound
+	}
+	return b, err
+}
+
+func (s *Store) SaveBgVideo(b *model.BgVideo) error {
+	now := model.Now()
+	en := 0
+	if b.Enabled {
+		en = 1
+	}
+	if b.ID == 0 {
+		b.CreatedAt, b.UpdatedAt = now, now
+		res, err := s.Exec(`INSERT INTO bg_videos(name,file_path,duration,width,height,file_size,sort_order,enabled,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?)`, b.Name, b.FilePath, b.Duration, b.Width, b.Height, b.FileSize, b.SortOrder, en, now, now)
+		if err != nil {
+			return err
+		}
+		b.ID, _ = res.LastInsertId()
+		return nil
+	}
+	b.UpdatedAt = now
+	_, err := s.Exec(`UPDATE bg_videos SET name=?,file_path=?,duration=?,width=?,height=?,file_size=?,sort_order=?,enabled=?,updated_at=? WHERE id=?`,
+		b.Name, b.FilePath, b.Duration, b.Width, b.Height, b.FileSize, b.SortOrder, en, now, b.ID)
+	return err
+}
+
+func (s *Store) DeleteBgVideo(id int64) error {
+	if _, err := s.Exec("UPDATE songs SET bg_video_id=0 WHERE bg_video_id=?", id); err != nil {
+		return err
+	}
+	_, err := s.Exec("DELETE FROM bg_videos WHERE id=?", id)
+	return err
+}
+
+// ---------- MediaRoots ----------
+
+const mediaRootColumns = "id,path,enabled,sort_order,created_at,updated_at"
+
+func scanMediaRoot(scanner interface{ Scan(...any) error }) (model.MediaRoot, error) {
+	var r model.MediaRoot
+	var en int
+	err := scanner.Scan(&r.ID, &r.Path, &en, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt)
+	r.Enabled = en != 0
+	return r, err
+}
+
+func (s *Store) ListMediaRoots(onlyEnabled bool) ([]model.MediaRoot, error) {
+	q := "SELECT " + mediaRootColumns + " FROM media_roots"
+	if onlyEnabled {
+		q += " WHERE enabled=1"
+	}
+	q += " ORDER BY sort_order ASC, id ASC"
+	rows, err := s.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.MediaRoot{}
+	for rows.Next() {
+		r, err := scanMediaRoot(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetMediaRoot(id int64) (model.MediaRoot, error) {
+	r, err := scanMediaRoot(s.QueryRow("SELECT "+mediaRootColumns+" FROM media_roots WHERE id=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	return r, err
+}
+
+func (s *Store) SaveMediaRoot(r *model.MediaRoot) error {
+	now := model.Now()
+	en := 0
+	if r.Enabled {
+		en = 1
+	}
+	if r.ID == 0 {
+		r.CreatedAt, r.UpdatedAt = now, now
+		res, err := s.Exec(`INSERT INTO media_roots(path,enabled,sort_order,created_at,updated_at) VALUES(?,?,?,?,?)`,
+			r.Path, en, r.SortOrder, now, now)
+		if err != nil {
+			return err
+		}
+		r.ID, _ = res.LastInsertId()
+		return nil
+	}
+	r.UpdatedAt = now
+	_, err := s.Exec(`UPDATE media_roots SET path=?,enabled=?,sort_order=?,updated_at=? WHERE id=?`,
+		r.Path, en, r.SortOrder, now, r.ID)
+	return err
+}
+
+func (s *Store) DeleteMediaRoot(id int64) error {
+	_, err := s.Exec("DELETE FROM media_roots WHERE id=?", id)
+	return err
+}
+
+// ResolveBgVideoForSong 纯音频歌曲的背景视频：指定素材优先，未指定则按歌曲 ID 在启用素材中稳定分配
+func (s *Store) ResolveBgVideoForSong(song model.Song) (*model.BgVideo, error) {
+	list, err := s.ListBgVideos(true)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	if song.BgVideoID > 0 {
+		for i := range list {
+			if list[i].ID == song.BgVideoID {
+				return &list[i], nil
+			}
+		}
+	}
+	idx := 0
+	if song.ID > 0 {
+		idx = int(song.ID % int64(len(list)))
+	}
+	return &list[idx], nil
 }

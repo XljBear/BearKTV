@@ -17,7 +17,6 @@ interface Ad {
 
 const emit = defineEmits<{ (e: 'notify', msg: string): void }>()
 const ads = ref<Ad[]>([])
-const adDir = ref('')
 const scanning = ref(false)
 const lastScan = ref<any>(null)
 
@@ -30,8 +29,6 @@ function fmtDur(s: number) {
 async function load() {
   try {
     ads.value = await get<Ad[]>('/api/admin/ads')
-    const meta = await get<{ ad_dir: string }>('/api/meta')
-    adDir.value = meta.ad_dir || '/ads'
   } catch (e: any) { emit('notify', e.message) }
 }
 
@@ -87,7 +84,7 @@ onMounted(load)
 
     <div class="card" style="margin-bottom:16px">
       <div class="hint">
-        广告视频由独立外部目录只读挂载：<b style="color:var(--gold);font-family:monospace">{{ adDir }}</b><br />
+        广告视频由独立外部只读目录提供。<br />
         大屏刚启动或点歌队列为空时，自动按下方顺序循环播放「已启用」的广告；有歌曲点播时立即切入 MV 播放，队列清空后自动恢复广告轮播。<br />
         按 MD5 关联文件，广告文件改名或移动后重新扫描仍保留排序与启停设置。
       </div>
@@ -112,7 +109,7 @@ onMounted(load)
               <span style="margin-left:6px;color:var(--gold);font-weight:700">{{ a.sort_order }}</span>
             </td>
             <td style="font-weight:700">{{ a.title }}</td>
-            <td><div class="hint">{{ a.file_path }}</div><div class="hint">{{ a.md5.slice(0, 10) }}</div></td>
+            <td><div class="hint">{{ a.file_name }}</div><div class="hint">{{ a.md5.slice(0, 10) }}</div></td>
             <td>{{ fmtDur(a.duration) }}</td>
             <td>
               <button class="check-chip" :class="{ on: a.enabled }" @click="toggle(a)">
@@ -128,7 +125,7 @@ onMounted(load)
           </tr>
         </tbody>
       </table>
-      <div class="empty" v-if="!ads.length">暂无广告，将视频放入广告目录后点击「扫描广告目录」</div>
+      <div class="empty" v-if="!ads.length">暂无广告，点击「扫描广告目录」导入广告视频</div>
     </div>
   </div>
 </template>
