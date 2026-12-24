@@ -95,6 +95,15 @@ export interface Interaction {
   enabled: boolean
 }
 
+export interface CustomButton {
+  id: number
+  name: string
+  url: string
+  method: string
+  sort_order: number
+  enabled: boolean
+}
+
 export interface Snapshot {
   queue: QueueItem[]
   state: PlaybackState
@@ -102,6 +111,7 @@ export interface Snapshot {
   ads?: any[]
   ad_mode?: boolean
   interactions?: Interaction[]
+  custom_buttons?: CustomButton[]
 }
 
 export interface ScanStatus {

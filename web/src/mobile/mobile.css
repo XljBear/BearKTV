@@ -109,7 +109,11 @@ button.disabled, button:disabled { opacity: .38; cursor: not-allowed; }
 .circle-btn.active.disabled { color: var(--muted); border-color: rgba(255,255,255,.16); }
 .circle-ico { font-size: 32px; line-height: 1; font-weight: 800; display: flex; align-items: center; justify-content: center; }
 .circle-ico svg { width: 34px; height: 34px; display: block; }
-.circle-label { font-size: 12px; font-weight: 700; letter-spacing: .5px; }
+.circle-label { font-size: 12px; font-weight: 700; letter-spacing: .5px; max-width: 104px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.circle-btn.custom { background: radial-gradient(circle at 35% 28%, #1d4352, #10243a 72%);
+  border-color: rgba(77,227,208,.5); color: var(--cyan); }
+.circle-btn.custom .circle-label { color: #c6fff6; }
 .room-volume { text-align: center; margin-top: 24px; font-size: 12px; color: var(--muted); }
 /* 手机端提示弹窗：屏幕正中醒目展示 */
 .mobile-app .toast { top: 50%; left: 50%; transform: translate(-50%, -50%);

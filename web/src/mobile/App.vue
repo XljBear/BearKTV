@@ -3,7 +3,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { get, post, del, wsUrl, formatDuration } from '../shared/api'
 import { AVATARS, avatarUrl, loadProfile, saveProfile } from '../shared/profile'
 import type { SingerProfile } from '../shared/profile'
-import type { Song, Artist, Snapshot, QueueItem, Interaction, WsMessage } from '../shared/types'
+import type { Song, Artist, Snapshot, QueueItem, Interaction, CustomButton, WsMessage } from '../shared/types'
 
 const tab = ref<'order' | 'queue' | 'interaction' | 'remote'>('order')
 const mode = ref<'title' | 'initial' | 'artist' | 'language'>('title')
@@ -65,6 +65,7 @@ const volumePercent = computed(() => Math.round((state.value.volume || 0) * 100)
 const isMuted = computed(() => state.value.volume <= 0.001)
 const lastVolume = ref(0.8)
 const interactions = computed(() => snapshot.value.interactions || [])
+const customButtons = computed(() => snapshot.value.custom_buttons || [])
 const cooldownUntil = ref<Record<number, number>>({})
 const nowTs = ref(Date.now())
 let clockTimer: number | null = null
@@ -203,7 +204,11 @@ async function orderSong(song: Song) {
 async function control(action: string, value?: any) {
   if (adMode.value && ['pause', 'resume', 'toggle_play', 'role', 'seek'].indexOf(action) >= 0) return
   try {
-    snapshot.value = await post<Snapshot>('/api/control', { action, value })
+    snapshot.value = await post<Snapshot>('/api/control', {
+      action, value,
+      added_by: profile.value ? profile.value.name : '',
+      added_by_avatar: profile.value ? profile.value.avatar : ''
+    })
   } catch (e: any) { notify(e.message) }
 }
 
@@ -243,6 +248,16 @@ async function removeItem(id: number) {
 async function clearQueue() {
   try { snapshot.value = await del<Snapshot>('/api/queue'); notify('已清空点歌列表') }
   catch (e: any) { notify(e.message) }
+}
+
+async function triggerCustomButton(b: CustomButton) {
+  try {
+    await post('/api/custom-buttons/' + b.id + '/trigger', {
+      added_by: profile.value ? profile.value.name : '',
+      added_by_avatar: profile.value ? profile.value.avatar : ''
+    })
+    notify('已触发：' + b.name)
+  } catch (e: any) { notify(e.message) }
 }
 
 function artistNames(song: Song): string {
@@ -451,6 +466,10 @@ onUnmounted(() => {
         <button class="circle-btn" @click="switchTab('interaction')">
           <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l2.2 6.2L20.5 10l-6.3 1.8L12 18l-2.2-6.2L3.5 10l6.3-1.8L12 2zm6.5 13l1 2.8 2.8 1-2.8 1-1 2.8-1-2.8-2.8-1 2.8-1 1-2.8z"/></svg></span>
           <span class="circle-label">互动</span>
+        </button>
+        <button v-for="b in customButtons" :key="b.id" class="circle-btn custom" @click="triggerCustomButton(b)">
+          <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M13 2L4 14h6l-1 8 11-12h-6l1-8z"/></svg></span>
+          <span class="circle-label">{{ b.name }}</span>
         </button>
       </div>
       <div class="room-volume">当前音量 {{ volumePercent }}%</div>

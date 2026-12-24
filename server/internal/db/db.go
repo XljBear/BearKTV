@@ -150,6 +150,17 @@ CREATE TABLE IF NOT EXISTS interactions (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS custom_buttons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  method TEXT NOT NULL DEFAULT 'POST',
+  body_template TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `
 	_, err := s.Exec(schema)
 	if err != nil {
@@ -175,7 +186,31 @@ CREATE TABLE IF NOT EXISTS interactions (
 	}
 	rows.Close()
 	if !hasAvatar {
-		_, err = s.Exec("ALTER TABLE queue ADD COLUMN added_by_avatar TEXT NOT NULL DEFAULT ''")
+		if _, err = s.Exec("ALTER TABLE queue ADD COLUMN added_by_avatar TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	// 旧库升级：自定义按钮增加请求体模板字段
+	rows, err = s.Query("PRAGMA table_info(custom_buttons)")
+	if err != nil {
+		return err
+	}
+	hasBodyTemplate := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "body_template" {
+			hasBodyTemplate = true
+		}
+	}
+	rows.Close()
+	if !hasBodyTemplate {
+		_, err = s.Exec("ALTER TABLE custom_buttons ADD COLUMN body_template TEXT NOT NULL DEFAULT ''")
 	}
 	return err
 }
@@ -1060,5 +1095,77 @@ func (s *Store) SaveInteraction(a *model.Interaction) error {
 
 func (s *Store) DeleteInteraction(id int64) error {
 	_, err := s.Exec("DELETE FROM interactions WHERE id=?", id)
+	return err
+}
+
+// ---------- CustomButtons ----------
+
+const customButtonColumns = "id,name,url,method,body_template,sort_order,enabled,created_at,updated_at"
+
+func scanCustomButton(scanner interface{ Scan(...any) error }) (model.CustomButton, error) {
+	var b model.CustomButton
+	var en int
+	err := scanner.Scan(&b.ID, &b.Name, &b.URL, &b.Method, &b.BodyTemplate, &b.SortOrder, &en, &b.CreatedAt, &b.UpdatedAt)
+	b.Enabled = en != 0
+	return b, err
+}
+
+func (s *Store) ListCustomButtons(onlyEnabled bool) ([]model.CustomButton, error) {
+	q := "SELECT " + customButtonColumns + " FROM custom_buttons"
+	if onlyEnabled {
+		q += " WHERE enabled=1"
+	}
+	q += " ORDER BY sort_order ASC, id ASC"
+	rows, err := s.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.CustomButton{}
+	for rows.Next() {
+		b, err := scanCustomButton(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetCustomButton(id int64) (model.CustomButton, error) {
+	b, err := scanCustomButton(s.QueryRow("SELECT "+customButtonColumns+" FROM custom_buttons WHERE id=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, ErrNotFound
+	}
+	return b, err
+}
+
+func (s *Store) SaveCustomButton(b *model.CustomButton) error {
+	now := model.Now()
+	en := 0
+	if b.Enabled {
+		en = 1
+	}
+	if b.Method != "GET" {
+		b.Method = "POST"
+	}
+	if b.ID == 0 {
+		b.CreatedAt, b.UpdatedAt = now, now
+		res, err := s.Exec(`INSERT INTO custom_buttons(name,url,method,body_template,sort_order,enabled,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?)`, b.Name, b.URL, b.Method, b.BodyTemplate, b.SortOrder, en, now, now)
+		if err != nil {
+			return err
+		}
+		b.ID, _ = res.LastInsertId()
+		return nil
+	}
+	b.UpdatedAt = now
+	_, err := s.Exec(`UPDATE custom_buttons SET name=?,url=?,method=?,body_template=?,sort_order=?,enabled=?,updated_at=? WHERE id=?`,
+		b.Name, b.URL, b.Method, b.BodyTemplate, b.SortOrder, en, now, b.ID)
+	return err
+}
+
+func (s *Store) DeleteCustomButton(id int64) error {
+	_, err := s.Exec("DELETE FROM custom_buttons WHERE id=?", id)
 	return err
 }

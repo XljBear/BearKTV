@@ -1,12 +1,17 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +26,7 @@ import (
 	"homektv/internal/media"
 	"homektv/internal/model"
 	"homektv/internal/queue"
+	"homektv/internal/webhook"
 	"homektv/internal/ws"
 )
 
@@ -31,11 +37,14 @@ type Server struct {
 	scan  *media.Scanner
 	ctrl  *queue.Controller
 	hub   *ws.Hub
+	hooks *webhook.Dispatcher
 }
 
 func New(cfg *config.Config, store *db.Store, authMgr *auth.Manager, scanner *media.Scanner, ctrl *queue.Controller, hub *ws.Hub) *Server {
 	return &Server{cfg: cfg, store: store, auth: authMgr, scan: scanner, ctrl: ctrl, hub: hub}
 }
+
+func (s *Server) SetWebhook(d *webhook.Dispatcher) { s.hooks = d }
 
 func (s *Server) Router() *gin.Engine {
 	r := gin.Default()
@@ -74,6 +83,8 @@ func (s *Server) Router() *gin.Engine {
 		api.POST("/control", s.control)
 		api.GET("/interactions", s.listEnabledInteractions)
 		api.POST("/interactions/:id/trigger", s.triggerInteraction)
+		api.GET("/custom-buttons", s.listCustomButtons)
+		api.POST("/custom-buttons/:id/trigger", s.triggerCustomButton)
 		api.GET("/ws", s.hub.ServeWS(s.ctrl.OnClientConnect, s.ctrl.OnMessage, s.ctrl.OnClientDisconnect))
 
 		// 后台管理（需登录）
@@ -90,6 +101,9 @@ func (s *Server) Router() *gin.Engine {
 			admin.GET("/scan/status", func(c *gin.Context) { c.JSON(200, s.scan.Status()) })
 			admin.GET("/settings", s.adminSettings)
 			admin.PUT("/settings", s.updateAdminSettings)
+			admin.GET("/webhooks", s.getWebhooks)
+			admin.PUT("/webhooks", s.saveWebhooks)
+			admin.POST("/webhooks/test", s.testWebhook)
 			admin.POST("/songs", s.manualAddSong)
 			admin.PUT("/songs/:id", s.updateSong)
 			admin.DELETE("/songs/:id", s.deleteSong)
@@ -108,6 +122,11 @@ func (s *Server) Router() *gin.Engine {
 			admin.POST("/interactions/upload-audio", s.uploadInteractionAudio)
 			admin.PUT("/interactions/:id", s.updateInteraction)
 			admin.DELETE("/interactions/:id", s.deleteInteraction)
+			admin.GET("/custom-buttons", s.listAdminCustomButtons)
+			admin.POST("/custom-buttons", s.createCustomButton)
+			admin.POST("/custom-buttons/:id/test", s.testCustomButton)
+			admin.PUT("/custom-buttons/:id", s.updateCustomButton)
+			admin.DELETE("/custom-buttons/:id", s.deleteCustomButton)
 		}
 	}
 
@@ -328,6 +347,64 @@ func (s *Server) updateAdminSettings(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{"prepare_count": n})
+}
+
+// ---------- API 回调配置 ----------
+
+func (s *Server) getWebhooks(c *gin.Context) {
+	if s.hooks == nil {
+		ok(c, webhook.Config{Enabled: false, URLs: map[string][]string{}})
+		return
+	}
+	ok(c, s.hooks.Config())
+}
+
+func (s *Server) saveWebhooks(c *gin.Context) {
+	if s.hooks == nil {
+		fail(c, 500, errors.New("回调服务未初始化"))
+		return
+	}
+	var cfg webhook.Config
+	if err := c.ShouldBindJSON(&cfg); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	saved, err := s.hooks.Save(cfg)
+	if err != nil {
+		fail(c, 400, err)
+		return
+	}
+	ok(c, saved)
+}
+
+func (s *Server) testWebhook(c *gin.Context) {
+	if s.hooks == nil {
+		fail(c, 500, errors.New("回调服务未初始化"))
+		return
+	}
+	var req struct {
+		Event string `json:"event"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	if req.Event == "" {
+		req.Event = webhook.EventSongEnqueue
+	}
+	if req.Event != webhook.EventSongEnqueue && req.Event != webhook.EventSongPlay && req.Event != webhook.EventControl {
+		fail(c, 400, errors.New("未知事件类型"))
+		return
+	}
+	cfg := s.hooks.Config()
+	urls := cfg.URLs[req.Event]
+	if !cfg.Enabled || len(urls) == 0 {
+		fail(c, 400, errors.New("请先启用并配置该事件的回调地址"))
+		return
+	}
+	s.hooks.Emit(req.Event, map[string]any{
+		"test":    true,
+		"event":   req.Event,
+		"message": "HomeKTV API 回调测试",
+	})
+	ok(c, gin.H{"sent": len(urls), "event": req.Event})
 }
 
 func (s *Server) listSongs(c *gin.Context) {
@@ -709,14 +786,17 @@ func (s *Server) clearQueue(c *gin.Context) {
 
 func (s *Server) control(c *gin.Context) {
 	var req struct {
-		Action string `json:"action"`
-		Value  any    `json:"value"`
+		Action        string `json:"action"`
+		Value         any    `json:"value"`
+		AddedBy       string `json:"added_by"`
+		AddedByAvatar string `json:"added_by_avatar"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, 400, err)
 		return
 	}
-	if err := s.ctrl.Command(req.Action, req.Value); err != nil {
+	name, avatar := sanitizeSinger(req.AddedBy, req.AddedByAvatar)
+	if err := s.ctrl.Command(req.Action, req.Value, name, avatar); err != nil {
 		fail(c, 400, err)
 		return
 	}
@@ -1089,6 +1169,436 @@ func (s *Server) triggerInteraction(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{"triggered": true})
+}
+
+// ---------- 自定义按钮 ----------
+
+var customButtonClient = &http.Client{Timeout: 5 * time.Second}
+
+var customButtonVarPattern = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_]+)\s*\}\}`)
+
+type customButtonRequest struct {
+	Name         string  `json:"name"`
+	URL          string  `json:"url"`
+	Method       string  `json:"method"`
+	BodyTemplate *string `json:"body_template"`
+	SortOrder    *int    `json:"sort_order"`
+	Enabled      *bool   `json:"enabled"`
+}
+
+func validateCustomButtonURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	probe := customButtonVarPattern.ReplaceAllString(raw, "VAR")
+	u, err := url.Parse(probe)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("API 地址无效，仅支持 http/https")
+	}
+	return raw, nil
+}
+
+// renderCustomButtonTemplate 将 {{var}} 替换成系统实时变量；
+// json 模式对普通字符串做 JSON 转义，_json 结尾的变量直接嵌入原始 JSON；
+// url 模式对普通值做百分号编码，_json 结尾按 query 值编码。
+func renderCustomButtonTemplate(tpl string, vars map[string]string, mode string) string {
+	return customButtonVarPattern.ReplaceAllStringFunc(tpl, func(match string) string {
+		sub := customButtonVarPattern.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		key := sub[1]
+		val, ok := vars[key]
+		if !ok {
+			return ""
+		}
+		if strings.HasSuffix(key, "_json") {
+			if mode == "url" {
+				return url.QueryEscape(val)
+			}
+			return val
+		}
+		switch mode {
+		case "json":
+			q := strconv.Quote(val)
+			return q[1 : len(q)-1]
+		case "url":
+			return url.PathEscape(val)
+		default:
+			return val
+		}
+	})
+}
+
+// validateCustomButtonBodyTemplate 校验模板语法：位于引号内的变量按字符串替换，
+// 裸变量按数字替换（如 "progress":{{progress}}），_json 变量按 JSON 对象替换。
+func validateCustomButtonBodyTemplate(tpl string) error {
+	if strings.TrimSpace(tpl) == "" {
+		return nil
+	}
+	probe := map[string]string{}
+	for _, loc := range customButtonVarPattern.FindAllStringSubmatchIndex(tpl, -1) {
+		key := tpl[loc[2]:loc[3]]
+		if strings.HasSuffix(key, "_json") {
+			probe[key] = "{}"
+			continue
+		}
+		before := ""
+		if loc[0] > 0 {
+			before = strings.TrimRight(tpl[:loc[0]], " \t\r\n")
+		}
+		after := strings.TrimLeft(tpl[loc[1]:], " \t\r\n")
+		if strings.HasSuffix(before, "\"") || strings.HasPrefix(after, "\"") {
+			probe[key] = "示例"
+		} else {
+			probe[key] = "123"
+		}
+	}
+	if !json.Valid([]byte(renderCustomButtonTemplate(tpl, probe, "json"))) {
+		return fmt.Errorf("POST 请求体模板不是合法 JSON")
+	}
+	return nil
+}
+
+// customButtonVars 汇总当前可引用的系统变量，当前播放歌曲以播放状态为准，回退到队列首项
+func (s *Server) customButtonVars(b model.CustomButton, operatorName, operatorAvatar string) (map[string]string, *model.Song) {
+	snap := s.ctrl.Snapshot()
+	now := time.Now()
+	vars := map[string]string{
+		"button_id":            strconv.FormatInt(b.ID, 10),
+		"button_name":          b.Name,
+		"name":                 b.Name,
+		"operator_name":        operatorName,
+		"operator_avatar":      operatorAvatar,
+		"added_by":             operatorName,
+		"added_by_avatar":      operatorAvatar,
+		"nickname":             operatorName,
+		"avatar":               operatorAvatar,
+		"timestamp":            model.Now(),
+		"date":                 now.Format("2006-01-02"),
+		"time":                 now.Format("15:04:05"),
+		"queue_length":         strconv.Itoa(len(snap.Queue)),
+		"ad_mode":              strconv.FormatBool(snap.AdMode),
+		"progress":             fmt.Sprintf("%.0f", snap.State.Progress),
+		"progress_exact":       strconv.FormatFloat(snap.State.Progress, 'f', -1, 64),
+		"duration":             fmt.Sprintf("%.0f", snap.State.Duration),
+		"volume":               strconv.FormatFloat(snap.State.Volume, 'f', 2, 64),
+		"role":                 snap.State.Role,
+		"playing":              strconv.FormatBool(snap.State.Playing),
+		"paused":               strconv.FormatBool(snap.State.Paused),
+		"connected":            strconv.FormatBool(snap.State.Connected),
+		"song_added_by":        "",
+		"song_added_by_avatar": "",
+	}
+	if snap.State.Volume > 0 {
+		vars["volume_percent"] = strconv.Itoa(int(snap.State.Volume*100 + 0.5))
+	} else {
+		vars["volume_percent"] = "0"
+	}
+	if raw, err := json.Marshal(map[string]any{"name": operatorName, "avatar": operatorAvatar}); err == nil {
+		vars["operator_json"] = string(raw)
+	}
+	if raw, err := json.Marshal(snap.State); err == nil {
+		vars["state_json"] = string(raw)
+	}
+
+	var curItem, nextItem *model.QueueItem
+	for i := range snap.Queue {
+		it := &snap.Queue[i]
+		if (snap.State.CurrentSongID > 0 && it.SongID == snap.State.CurrentSongID) ||
+			(snap.State.CurrentSongMD5 != "" && it.SongMD5 == snap.State.CurrentSongMD5) {
+			curItem = it
+			if i+1 < len(snap.Queue) {
+				nextItem = &snap.Queue[i+1]
+			}
+			break
+		}
+	}
+	if curItem == nil && len(snap.Queue) > 0 {
+		curItem = &snap.Queue[0]
+		if len(snap.Queue) > 1 {
+			nextItem = &snap.Queue[1]
+		}
+	}
+	var curSong *model.Song
+	if curItem != nil {
+		vars["song_added_by"] = curItem.AddedBy
+		vars["song_added_by_avatar"] = curItem.AddedByAvatar
+		if curItem.Song != nil {
+			curSong = curItem.Song
+		}
+	}
+	if curSong == nil && snap.State.CurrentSongID > 0 {
+		if so, err := s.store.GetSong(snap.State.CurrentSongID); err == nil {
+			curSong = &so
+		}
+	}
+	if curSong != nil {
+		artists := []string{}
+		for _, a := range curSong.Artists {
+			artists = append(artists, a.Name)
+		}
+		vars["song_id"] = strconv.FormatInt(curSong.ID, 10)
+		vars["song_md5"] = curSong.MD5
+		vars["song_title"] = curSong.Title
+		vars["song_artist"] = strings.Join(artists, "、")
+		vars["song_artists"] = strings.Join(artists, ",")
+		vars["song_language"] = strings.Join(curSong.Languages, ",")
+		vars["song_duration"] = fmt.Sprintf("%.0f", curSong.Duration)
+		vars["song_file_name"] = curSong.FileName
+		vars["song_file_path"] = curSong.FilePath
+		vars["song_media_type"] = curSong.MediaType
+		if snap.State.Duration <= 0 && curSong.Duration > 0 {
+			vars["duration"] = fmt.Sprintf("%.0f", curSong.Duration)
+		}
+		if raw, err := json.Marshal(curSong); err == nil {
+			vars["song_json"] = string(raw)
+		}
+	}
+	if nextItem != nil && nextItem.Song != nil {
+		vars["next_song_title"] = nextItem.Song.Title
+		vars["next_song_added_by"] = nextItem.AddedBy
+	}
+	return vars, curSong
+}
+
+func (s *Server) invokeCustomButton(b model.CustomButton, operatorName, operatorAvatar string) (int, error) {
+	vars, curSong := s.customButtonVars(b, operatorName, operatorAvatar)
+	method := b.Method
+	if method != "GET" {
+		method = "POST"
+	}
+	target := renderCustomButtonTemplate(b.URL, vars, "url")
+	var body io.Reader
+	if method == "GET" {
+		u, err := url.Parse(target)
+		if err != nil {
+			return 0, err
+		}
+		q := u.Query()
+		defaults := map[string]string{
+			"button_id": strconv.FormatInt(b.ID, 10),
+			"name":      b.Name,
+			"operator":  operatorName,
+		}
+		for _, k := range []string{"added_by", "song_title", "song_artist", "song_id", "song_md5", "song_added_by", "progress", "duration", "volume", "role", "timestamp"} {
+			defaults[k] = vars[k]
+		}
+		for k, v := range defaults {
+			if _, exists := q[k]; !exists {
+				q.Set(k, v)
+			}
+		}
+		u.RawQuery = q.Encode()
+		target = u.String()
+	} else {
+		var raw []byte
+		if strings.TrimSpace(b.BodyTemplate) != "" {
+			raw = []byte(renderCustomButtonTemplate(b.BodyTemplate, vars, "json"))
+			if !json.Valid(raw) {
+				return 0, fmt.Errorf("请求体模板渲染后不是合法 JSON")
+			}
+		} else {
+			payload := map[string]any{
+				"event":     "custom_button",
+				"button_id": b.ID,
+				"name":      b.Name,
+				"timestamp": vars["timestamp"],
+				"context":   vars,
+			}
+			if operatorName != "" || operatorAvatar != "" {
+				payload["operator"] = map[string]any{"name": operatorName, "avatar": operatorAvatar}
+			}
+			if curSong != nil {
+				payload["song"] = curSong
+			}
+			raw, _ = json.Marshal(payload)
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, target, body)
+	if err != nil {
+		return 0, err
+	}
+	if method == "POST" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("X-HomeKTV-Button", strconv.FormatInt(b.ID, 10))
+	resp, err := customButtonClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	if resp.StatusCode >= 400 {
+		return resp.StatusCode, fmt.Errorf("目标接口返回 %d", resp.StatusCode)
+	}
+	return resp.StatusCode, nil
+}
+
+func (s *Server) listCustomButtons(c *gin.Context) {
+	list, err := s.store.ListCustomButtons(true)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ok(c, list)
+}
+
+func (s *Server) listAdminCustomButtons(c *gin.Context) {
+	list, err := s.store.ListCustomButtons(false)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ok(c, list)
+}
+
+func (s *Server) createCustomButton(c *gin.Context) {
+	var req customButtonRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	u, err := validateCustomButtonURL(req.URL)
+	if err != nil || name == "" {
+		fail(c, 400, fmt.Errorf("请填写按钮名称与有效的 API 地址"))
+		return
+	}
+	b := model.CustomButton{Name: name, URL: u, Method: strings.ToUpper(strings.TrimSpace(req.Method)), Enabled: true}
+	if b.Method != "GET" {
+		b.Method = "POST"
+	}
+	if req.BodyTemplate != nil {
+		b.BodyTemplate = strings.TrimSpace(*req.BodyTemplate)
+		if err := validateCustomButtonBodyTemplate(b.BodyTemplate); err != nil {
+			fail(c, 400, err)
+			return
+		}
+	}
+	if req.SortOrder != nil {
+		b.SortOrder = *req.SortOrder
+	}
+	if req.Enabled != nil {
+		b.Enabled = *req.Enabled
+	}
+	if err := s.store.SaveCustomButton(&b); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	s.ctrl.Sync()
+	ok(c, b)
+}
+
+func (s *Server) updateCustomButton(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	b, err := s.store.GetCustomButton(id)
+	if errors.Is(err, db.ErrNotFound) {
+		fail(c, 404, err)
+		return
+	}
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	var req customButtonRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	if strings.TrimSpace(req.Name) != "" {
+		b.Name = strings.TrimSpace(req.Name)
+	}
+	if strings.TrimSpace(req.URL) != "" {
+		u, err := validateCustomButtonURL(req.URL)
+		if err != nil {
+			fail(c, 400, err)
+			return
+		}
+		b.URL = u
+	}
+	if strings.TrimSpace(req.Method) != "" {
+		method := strings.ToUpper(strings.TrimSpace(req.Method))
+		if method != "GET" {
+			method = "POST"
+		}
+		b.Method = method
+	}
+	if req.BodyTemplate != nil {
+		tpl := strings.TrimSpace(*req.BodyTemplate)
+		if err := validateCustomButtonBodyTemplate(tpl); err != nil {
+			fail(c, 400, err)
+			return
+		}
+		b.BodyTemplate = tpl
+	}
+	if req.SortOrder != nil {
+		b.SortOrder = *req.SortOrder
+	}
+	if req.Enabled != nil {
+		b.Enabled = *req.Enabled
+	}
+	if err := s.store.SaveCustomButton(&b); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	s.ctrl.Sync()
+	ok(c, b)
+}
+
+func (s *Server) deleteCustomButton(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err := s.store.DeleteCustomButton(id); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	s.ctrl.Sync()
+	ok(c, gin.H{"deleted": id})
+}
+
+func (s *Server) triggerCustomButton(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	b, err := s.store.GetCustomButton(id)
+	if errors.Is(err, db.ErrNotFound) {
+		fail(c, 404, err)
+		return
+	}
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	if !b.Enabled {
+		fail(c, 400, fmt.Errorf("该按钮已禁用"))
+		return
+	}
+	var req struct {
+		AddedBy       string `json:"added_by"`
+		AddedByAvatar string `json:"added_by_avatar"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	name, avatar := sanitizeSinger(req.AddedBy, req.AddedByAvatar)
+	if _, err := s.invokeCustomButton(b, name, avatar); err != nil {
+		fail(c, 502, fmt.Errorf("触发失败：%v", err))
+		return
+	}
+	ok(c, gin.H{"triggered": true, "button": b.Name})
+}
+
+func (s *Server) testCustomButton(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	b, err := s.store.GetCustomButton(id)
+	if errors.Is(err, db.ErrNotFound) {
+		fail(c, 404, err)
+		return
+	}
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	if _, err := s.invokeCustomButton(b, "后台测试", ""); err != nil {
+		fail(c, 502, fmt.Errorf("测试失败：%v", err))
+		return
+	}
+	ok(c, gin.H{"tested": true, "button": b.Name})
 }
 
 func ok(c *gin.Context, data any) { c.JSON(200, data) }

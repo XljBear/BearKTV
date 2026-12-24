@@ -16,6 +16,7 @@ import (
 	"homektv/internal/media"
 	"homektv/internal/model"
 	"homektv/internal/prep"
+	"homektv/internal/webhook"
 	"homektv/internal/ws"
 )
 
@@ -47,7 +48,10 @@ type Controller struct {
 	adSentSig           string              // 已下发给大屏的广告列表签名，避免重复下发重启轮播
 	primaryTV           string              // 主大屏：由其上报播放进度，其余大屏只接收同步指令
 	interactionCooldown map[int64]time.Time // 每个互动按钮的全局冷却截止时间
+	hooks               *webhook.Dispatcher // API 回调分发器
 }
+
+func (c *Controller) SetWebhook(d *webhook.Dispatcher) { c.hooks = d }
 
 func New(cfg *config.Config, store *db.Store, hub *ws.Hub) *Controller {
 	c := &Controller{cfg: cfg, store: store, hub: hub, interactionCooldown: map[int64]time.Time{}}
@@ -68,12 +72,13 @@ func (c *Controller) AdScanner() *media.AdScanner { return c.adScanner }
 func (c *Controller) Ticker() *TickerScheduler    { return c.ticker }
 
 type Snapshot struct {
-	Queue        []model.QueueItem        `json:"queue"`
-	State        model.PlaybackState      `json:"state"`
-	Prepared     map[string]prep.Prepared `json:"prepared"`
-	Ads          []AdPlayItem             `json:"ads"`
-	AdMode       bool                     `json:"ad_mode"`
-	Interactions []model.Interaction      `json:"interactions"`
+	Queue         []model.QueueItem        `json:"queue"`
+	State         model.PlaybackState      `json:"state"`
+	Prepared      map[string]prep.Prepared `json:"prepared"`
+	Ads           []AdPlayItem             `json:"ads"`
+	AdMode        bool                     `json:"ad_mode"`
+	Interactions  []model.Interaction      `json:"interactions"`
+	CustomButtons []model.CustomButton     `json:"custom_buttons"`
 }
 
 func (c *Controller) Snapshot() Snapshot {
@@ -89,9 +94,11 @@ func (c *Controller) Snapshot() Snapshot {
 	}
 	ads := c.AdPlaylist()
 	interactions, _ := c.store.ListInteractions(true)
+	customButtons, _ := c.store.ListCustomButtons(true)
 	// 已下发广告指令，或队列为空且已有就绪广告（大屏即将/正在轮播广告）均视为广告模式
 	adMode := c.adModeActive.Load() || (len(items) == 0 && len(ads) > 0)
-	return Snapshot{Queue: items, State: state, Prepared: prepared, Ads: ads, AdMode: adMode, Interactions: interactions}
+	return Snapshot{Queue: items, State: state, Prepared: prepared, Ads: ads, AdMode: adMode,
+		Interactions: interactions, CustomButtons: customButtons}
 }
 
 // TriggerInteraction 校验按钮冷却并向所有大屏广播音效与弹幕，返回剩余冷却时长
@@ -395,6 +402,93 @@ func (c *Controller) buildPlayPayload(head model.QueueItem, p prep.Prepared, st 
 	}
 }
 
+// ---------- API 回调事件 ----------
+
+func (c *Controller) emitEnqueue(it model.QueueItem) {
+	if c.hooks == nil || !c.hooks.Enabled() {
+		return
+	}
+	items, _ := c.store.ListQueue()
+	c.hooks.Emit(webhook.EventSongEnqueue, map[string]any{
+		"queue_id":        it.ID,
+		"song":            it.Song,
+		"added_by":        it.AddedBy,
+		"added_by_avatar": it.AddedByAvatar,
+		"queue_length":    len(items),
+		"created_at":      it.CreatedAt,
+	})
+}
+
+func (c *Controller) songPlayPayload() (bool, map[string]any) {
+	st := c.loadState()
+	if !st.Playing || st.Paused || st.Ended || st.CurrentSongMD5 == "" {
+		return false, nil
+	}
+	items, _ := c.store.ListQueue()
+	if len(items) == 0 || items[0].SongMD5 != st.CurrentSongMD5 {
+		return false, nil
+	}
+	head := items[0]
+	return true, map[string]any{
+		"queue_id":        head.ID,
+		"song":            head.Song,
+		"added_by":        head.AddedBy,
+		"added_by_avatar": head.AddedByAvatar,
+		"progress":        st.Progress, // 当前播放秒数
+		"duration":        st.Duration,
+		"volume":          st.Volume,
+		"role":            st.Role,
+		"paused":          st.Paused,
+	}
+}
+
+// StartWebhookPlayTicker 歌曲播放期间每秒推送一次播放进度回调
+func (c *Controller) StartWebhookPlayTicker() {
+	go func() {
+		t := time.NewTicker(time.Second)
+		for range t.C {
+			if c.hooks == nil || !c.hooks.Enabled() {
+				continue
+			}
+			if ok, payload := c.songPlayPayload(); ok {
+				c.hooks.Emit(webhook.EventSongPlay, payload)
+			}
+		}
+	}()
+}
+
+func (c *Controller) emitControl(action string, value any, operator ...string) {
+	if c.hooks == nil || !c.hooks.Enabled() {
+		return
+	}
+	st := c.loadState()
+	items, _ := c.store.ListQueue()
+	var head *model.QueueItem
+	if len(items) > 0 {
+		head = &items[0]
+	}
+	op := map[string]any{}
+	if len(operator) > 0 && operator[0] != "" {
+		op["name"] = operator[0]
+	}
+	if len(operator) > 1 && operator[1] != "" {
+		op["avatar"] = operator[1]
+	}
+	c.hooks.Emit(webhook.EventControl, map[string]any{
+		"action":       action,
+		"value":        value,
+		"operator":     op,
+		"current_song": head,
+		"state": map[string]any{
+			"playing":  st.Playing,
+			"paused":   st.Paused,
+			"volume":   st.Volume,
+			"role":     st.Role,
+			"progress": st.Progress,
+		},
+	})
+}
+
 // sendAdsToClient 向单个新接入大屏单独下发广告列表，不受全局签名去重影响
 func (c *Controller) sendAdsToClient(client *ws.Client) {
 	if client == nil {
@@ -528,9 +622,11 @@ func (c *Controller) Enqueue(songID int64, addedBy, addedByAvatar string) error 
 			return ErrAlreadyQueued
 		}
 	}
-	if _, err := c.store.Enqueue(songID, addedBy, addedByAvatar); err != nil {
+	it, err := c.store.Enqueue(songID, addedBy, addedByAvatar)
+	if err != nil {
 		return err
 	}
+	c.emitEnqueue(it)
 	c.EnsurePrepared()
 	c.maybeSendPlay()
 	c.Sync()
@@ -542,6 +638,7 @@ func (c *Controller) PlayNow(songID int64, addedBy, addedByAvatar string) error 
 	if err != nil {
 		return err
 	}
+	c.emitEnqueue(it)
 	if err := c.store.PinQueueItem(it.ID); err != nil {
 		return err
 	}
@@ -599,8 +696,8 @@ func (c *Controller) Clear() error {
 	return nil
 }
 
-// Command 处理手机端下发的播放控制
-func (c *Controller) Command(action string, value any) error {
+// Command 处理手机端下发的播放控制（operator 为可选的操作人昵称与形象）
+func (c *Controller) Command(action string, value any, operator ...string) error {
 	// 开屏广告播放期间，不允许暂停/播放/原唱伴奏/重唱，仅允许音量、静音与切到下一广告
 	switch action {
 	case "pause", "resume", "toggle_play", "role", "seek":
@@ -625,6 +722,7 @@ func (c *Controller) Command(action string, value any) error {
 		if len(items) == 0 {
 			// 广告模式下切到下一广告
 			c.hub.SendToRole("tv", ws.Message{Type: "command", Payload: map[string]any{"action": "skip"}})
+			c.emitControl(action, value, operator...)
 			return nil
 		}
 		return c.Advance()
@@ -669,6 +767,7 @@ func (c *Controller) Command(action string, value any) error {
 	}
 	c.saveState(st)
 	c.hub.SendToRole("tv", ws.Message{Type: "command", Payload: map[string]any{"action": action, "value": value}})
+	c.emitControl(action, value, operator...)
 	c.Sync()
 	return nil
 }

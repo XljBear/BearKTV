@@ -41,28 +41,28 @@ type AudioSource struct {
 
 // Song 曲目信息，MD5 为主关联键
 type Song struct {
-	ID                 int64          `json:"id"`
-	MD5                string         `json:"md5"`
-	Title              string         `json:"title"`
-	Initial            string         `json:"initial"`
-	ArtistIDs          []int64        `json:"artist_ids"`
-	Artists            []Artist       `json:"artists"`
-	Languages          []string       `json:"languages"`
-	MediaType          string         `json:"media_type"` // video | audio
-	FilePath           string         `json:"file_path"`
-	FileName           string         `json:"file_name"`
-	FileExt            string         `json:"file_ext"`
-	FileSize           int64          `json:"file_size"`
-	Duration           float64        `json:"duration"`
-	AudioTracks        []AudioTrack   `json:"audio_tracks"`
-	AudioSources       []AudioSource  `json:"audio_sources"`
-	OriginalTrack      *int           `json:"original_track"`
-	AccompanimentTrack *int           `json:"accompaniment_track"`
-	LRCPath            string         `json:"lrc_path"`
-	LRCText            string         `json:"lrc_text"`
-	PlayCount          int            `json:"play_count"`
-	CreatedAt          string         `json:"created_at"`
-	UpdatedAt          string         `json:"updated_at"`
+	ID                 int64         `json:"id"`
+	MD5                string        `json:"md5"`
+	Title              string        `json:"title"`
+	Initial            string        `json:"initial"`
+	ArtistIDs          []int64       `json:"artist_ids"`
+	Artists            []Artist      `json:"artists"`
+	Languages          []string      `json:"languages"`
+	MediaType          string        `json:"media_type"` // video | audio
+	FilePath           string        `json:"file_path"`
+	FileName           string        `json:"file_name"`
+	FileExt            string        `json:"file_ext"`
+	FileSize           int64         `json:"file_size"`
+	Duration           float64       `json:"duration"`
+	AudioTracks        []AudioTrack  `json:"audio_tracks"`
+	AudioSources       []AudioSource `json:"audio_sources"`
+	OriginalTrack      *int          `json:"original_track"`
+	AccompanimentTrack *int          `json:"accompaniment_track"`
+	LRCPath            string        `json:"lrc_path"`
+	LRCText            string        `json:"lrc_text"`
+	PlayCount          int           `json:"play_count"`
+	CreatedAt          string        `json:"created_at"`
+	UpdatedAt          string        `json:"updated_at"`
 }
 
 // Ad 开屏广告视频
@@ -99,6 +99,19 @@ type Interaction struct {
 	Enabled   bool   `json:"enabled"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
+}
+
+// CustomButton 包厢控制自定义按钮：点击后由服务端调用配置的 API 地址
+type CustomButton struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	URL          string `json:"url"`
+	Method       string `json:"method"`        // GET | POST
+	BodyTemplate string `json:"body_template"` // POST 自定义 JSON 请求体模板，可空
+	SortOrder    int    `json:"sort_order"`
+	Enabled      bool   `json:"enabled"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // QueueItem 播放队列项

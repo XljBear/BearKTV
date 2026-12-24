@@ -42,6 +42,13 @@ const upcomingSingerEl = document.getElementById('tv-upcoming-singer') as HTMLDi
 const upcomingSingerImg = document.getElementById('tv-upcoming-singer-avatar') as HTMLImageElement
 const upcomingSingerName = document.getElementById('tv-upcoming-singer-name') as HTMLElement
 const noSongsEl = document.getElementById('tv-no-songs') as HTMLDivElement
+const roleToastEl = document.getElementById('tv-role-toast') as HTMLDivElement
+const roleToastName = document.getElementById('tv-role-name') as HTMLDivElement
+const roleToastKicker = document.getElementById('tv-role-kicker') as HTMLDivElement
+const roleIconOriginal = document.getElementById('tv-role-icon-original') as HTMLElement
+const roleIconAccompaniment = document.getElementById('tv-role-icon-accompaniment') as HTMLElement
+const roleIconMuted = document.getElementById('tv-role-icon-muted') as HTMLElement
+const roleIconUnmuted = document.getElementById('tv-role-icon-unmuted') as HTMLElement
 const fxAudio = document.getElementById('tv-fx') as HTMLAudioElement
 const danmakuLayer = document.getElementById('tv-danmaku-layer') as HTMLDivElement
 
@@ -67,6 +74,43 @@ let danmakuLane = 0
 let danmakuChildren: HTMLDivElement[] = []
 let lastUpcomingKey = ''
 let coverTimer: number | null = null
+let roleToastTimer: number | null = null
+
+// 原唱/伴奏、静音/恢复音量等状态切换时中央弹出徽章与扩散光环，2.2 秒后自动淡出
+const STATUS_TOASTS: { [key: string]: { name: string; kicker: string } } = {
+  original: { name: '原唱模式', kicker: 'ORIGINAL VOCAL · 原唱' },
+  accompaniment: { name: '伴奏模式', kicker: 'BACKING TRACK · 伴奏' },
+  muted: { name: '已静音', kicker: 'MUTED · 静音' },
+  unmuted: { name: '已恢复声音', kicker: 'SOUND ON · 恢复音量' }
+}
+
+function hideStatusToast(): void {
+  if (roleToastTimer) { clearTimeout(roleToastTimer); roleToastTimer = null }
+  if (roleToastEl) { roleToastEl.className = ''; roleToastEl.style.display = 'none' }
+}
+
+function showStatusToast(kind: string): void {
+  if (!roleToastEl) return
+  const cfg = STATUS_TOASTS[kind]
+  if (!cfg) return
+  hideStatusToast()
+  roleToastName.textContent = cfg.name
+  roleToastKicker.textContent = cfg.kicker
+  const icons: { [key: string]: HTMLElement } = {
+    original: roleIconOriginal,
+    accompaniment: roleIconAccompaniment,
+    muted: roleIconMuted,
+    unmuted: roleIconUnmuted
+  }
+  for (const key in icons) {
+    if (icons[key]) icons[key].style.display = key === kind ? 'block' : 'none'
+  }
+  roleToastEl.className = kind
+  roleToastEl.style.display = 'flex'
+  void roleToastEl.offsetWidth
+  roleToastEl.className = kind + ' in'
+  roleToastTimer = window.setTimeout(hideStatusToast, 2400)
+}
 
 // 切源加载期间用黑屏盖住旧浏览器自带的播放大按钮，视频真正开始播放或超时后揭开
 function hideCover(): void {
@@ -400,6 +444,7 @@ function play(data: PlayData, isAd?: boolean): void {
   current = data
   hideUpcoming()
   hideNoSongs()
+  hideStatusToast()
   lastUpcomingKey = ''
   try {
     video.controls = false
@@ -510,31 +555,43 @@ function handleCommand(action: string, value: any): void {
         return
       }
       break
-    case 'volume':
+    case 'volume': {
+      const wasMuted = desiredVolume <= 0
       desiredVolume = Math.max(0, Math.min(1, Number(value) || 0))
+      const nowMuted = desiredVolume <= 0
       video.volume = desiredVolume
-      video.muted = desiredVolume <= 0
-      if (fxAudio) { fxAudio.volume = desiredVolume; fxAudio.muted = desiredVolume <= 0 }
+      video.muted = nowMuted
+      if (fxAudio) { fxAudio.volume = desiredVolume; fxAudio.muted = nowMuted }
       if (mutedFallback && desiredVolume > 0) { mutedFallback = false; video.muted = false }
+      if (wasMuted !== nowMuted) showStatusToast(nowMuted ? 'muted' : 'unmuted')
       report(true)
       break
-    case 'mute':
-      if (value) {
+    }
+    case 'mute': {
+      const wasMuted = desiredVolume <= 0
+      const nowMuted = !!value
+      if (nowMuted) {
+        desiredVolume = 0
         video.muted = true
         if (fxAudio) fxAudio.muted = true
       } else {
+        if (desiredVolume <= 0) desiredVolume = 0.8
         video.muted = false
         if (fxAudio) fxAudio.muted = false
-        if (desiredVolume <= 0) desiredVolume = 0.8
         video.volume = desiredVolume
         if (fxAudio) fxAudio.volume = desiredVolume
       }
+      if (wasMuted !== nowMuted) showStatusToast(nowMuted ? 'muted' : 'unmuted')
       report(true)
       break
-    case 'role':
+    }
+    case 'role': {
       if (adMode) break
-      setRole(value === 'accompaniment' ? 'accompaniment' : 'original')
+      const nextRole = value === 'accompaniment' ? 'accompaniment' : 'original'
+      if (current && current.role !== nextRole) showStatusToast(nextRole)
+      setRole(nextRole)
       break
+    }
     case 'seek':
       if (adMode) break
       video.currentTime = Number(value) || 0
@@ -544,6 +601,7 @@ function handleCommand(action: string, value: any): void {
       adMode = false
       adList = []
       hideCover()
+      hideStatusToast()
       video.pause()
       video.removeAttribute('src')
       video.load()

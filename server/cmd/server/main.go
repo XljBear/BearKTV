@@ -16,6 +16,7 @@ import (
 	"homektv/internal/db"
 	"homektv/internal/media"
 	"homektv/internal/queue"
+	"homektv/internal/webhook"
 	"homektv/internal/ws"
 )
 
@@ -35,8 +36,11 @@ func main() {
 	authMgr := auth.New(cfg.JWTSecret, cfg.AdminUser, cfg.AuthEnabled)
 	hub := ws.NewHub()
 	ctrl := queue.New(cfg, store, hub)
+	hooks := webhook.New(store)
+	ctrl.SetWebhook(hooks)
 	scanner := media.NewScanner(cfg, store)
 	srv := api.New(cfg, store, authMgr, scanner, ctrl, hub)
+	srv.SetWebhook(hooks)
 
 	// 启动时清理上次运行遗留的媒体缓存
 	ctrl.Manager().CleanupAll()
@@ -59,6 +63,7 @@ func main() {
 	go ctrl.EnsurePrepared()
 	go ctrl.Ticker().Start()
 	go ctrl.WatchAds()
+	ctrl.StartWebhookPlayTicker()
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,

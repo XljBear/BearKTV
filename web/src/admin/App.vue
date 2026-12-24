@@ -7,6 +7,8 @@ import ScanPanel from './components/ScanPanel.vue'
 import AdsPanel from './components/AdsPanel.vue'
 import TickerAdsPanel from './components/TickerAdsPanel.vue'
 import InteractionsPanel from './components/InteractionsPanel.vue'
+import WebhooksPanel from './components/WebhooksPanel.vue'
+import CustomButtonsPanel from './components/CustomButtonsPanel.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
 
 const authed = ref(false)
@@ -14,7 +16,7 @@ const username = ref('')
 const password = ref('')
 const err = ref('')
 const loading = ref(false)
-const page = ref<'songs' | 'artists' | 'scan' | 'ads' | 'ticker' | 'interaction' | 'settings'>('songs')
+const page = ref<'songs' | 'artists' | 'scan' | 'ads' | 'ticker' | 'interaction' | 'custom' | 'webhooks' | 'settings'>('songs')
 const toastMsg = ref('')
 let toastTimer: number | null = null
 
@@ -82,6 +84,8 @@ onMounted(async () => {
       <button class="nav-btn" :class="{ active: page === 'ads' }" @click="page = 'ads'">▶ 开屏广告</button>
       <button class="nav-btn" :class="{ active: page === 'ticker' }" @click="page = 'ticker'">〰 滚动广告</button>
       <button class="nav-btn" :class="{ active: page === 'interaction' }" @click="page = 'interaction'">✦ 互动管理</button>
+      <button class="nav-btn" :class="{ active: page === 'custom' }" @click="page = 'custom'">▣ 自定义按钮</button>
+      <button class="nav-btn" :class="{ active: page === 'webhooks' }" @click="page = 'webhooks'">⇄ API 回调</button>
       <button class="nav-btn" :class="{ active: page === 'settings' }" @click="page = 'settings'">⚙ 系统设置</button>
       <div class="foot">
         <a href="/" target="_blank">手机点歌端 ↗</a><br />
@@ -96,6 +100,8 @@ onMounted(async () => {
       <AdsPanel v-else-if="page === 'ads'" @notify="notify" />
       <TickerAdsPanel v-else-if="page === 'ticker'" @notify="notify" />
       <InteractionsPanel v-else-if="page === 'interaction'" @notify="notify" />
+      <CustomButtonsPanel v-else-if="page === 'custom'" @notify="notify" />
+      <WebhooksPanel v-else-if="page === 'webhooks'" @notify="notify" />
       <SettingsPanel v-else @notify="notify" />
     </main>
   </div>
