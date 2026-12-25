@@ -3,16 +3,34 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { get, post, del, wsUrl, formatDuration } from '../shared/api'
 import { AVATARS, avatarUrl, loadProfile, saveProfile } from '../shared/profile'
 import type { SingerProfile } from '../shared/profile'
-import type { Song, Artist, Snapshot, QueueItem, Interaction, CustomButton, WsMessage } from '../shared/types'
+import type { Song, Artist, Snapshot, QueueItem, Interaction, CustomButton, WsMessage, OrderHistoryEntry } from '../shared/types'
 
+const PAGE_SIZE = 20
+const HOT_LIMIT = 100
 const tab = ref<'order' | 'queue' | 'interaction' | 'special' | 'remote'>('order')
-const mode = ref<'title' | 'initial' | 'artist' | 'language'>('title')
-const keyword = ref('')
-const activeInitial = ref('')
+const queueView = ref<'current' | 'history'>('current')
+const orderHistory = ref<OrderHistoryEntry[]>([])
+const orderView = ref<'home' | 'hot' | 'new' | 'artist' | 'search'>('home')
+const artistGender = ref<'all' | 'male' | 'female' | 'group' | 'unknown'>('all')
+const artistKeyword = ref('')
 const activeArtist = ref<number | null>(null)
+const activeArtistName = ref('')
+const keyword = ref('')
+const showMoreFilters = ref(false)
+const activeInitial = ref('')
 const activeLanguage = ref('')
 const songs = ref<Song[]>([])
 const artists = ref<Artist[]>([])
+const listLoading = ref(false)
+const listLoadingMore = ref(false)
+const listHasMore = ref(true)
+const listTotal = ref(0)
+const listPage = ref(0)
+let listSeq = 0
+let searchTimer: number | null = null
+let artistTimer: number | null = null
+let artistSeq = 0
+
 const snapshot = ref<Snapshot>({
   queue: [],
   state: {
@@ -25,8 +43,22 @@ const snapshot = ref<Snapshot>({
 })
 const initials = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'.split('')
 const languages = ['国语', '粤语', '英语', '日语', '韩语', '闽南语', '其他']
+const genderTabs = [
+  { key: 'all', label: '全部' },
+  { key: 'male', label: '男歌星' },
+  { key: 'female', label: '女歌星' },
+  { key: 'group', label: '组合' },
+  { key: 'unknown', label: '未分类' }
+] as const
 const toastMsg = ref('')
 let toastTimer: number | null = null
+const mHeader = ref<HTMLElement | null>(null)
+const headerH = ref(62)
+function syncHeaderHeight() {
+  nextTick(() => {
+    if (mHeader.value) headerH.value = mHeader.value.getBoundingClientRect().height
+  })
+}
 let socket: WebSocket | null = null
 let reconnectTimer: number | null = null
 
@@ -47,6 +79,7 @@ function submitProfile() {
   if (!name) return
   profile.value = saveProfile({ name, avatar: draftAvatar.value })
   showProfileDialog.value = false
+  syncHeaderHeight()
   notify('你好，' + profile.value.name + ' ♪')
 }
 
@@ -99,7 +132,7 @@ async function triggerInteraction(a: Interaction) {
 
 function pad2(n: number): string { return (n < 10 ? '0' : '') + n }
 
-// 每次切换分页（或点歌子模式）都滚回顶部，重复点当前页也回到顶部
+// 每次切换页面或子视图都滚回顶部
 function scrollTop(): void {
   nextTick(() => {
     window.scrollTo(0, 0)
@@ -108,13 +141,27 @@ function scrollTop(): void {
   })
 }
 
+function isSongListView(): boolean {
+  return tab.value === 'order' && (
+    orderView.value === 'hot' || orderView.value === 'new' ||
+    orderView.value === 'search' || (orderView.value === 'artist' && activeArtist.value !== null)
+  )
+}
+
 function switchTab(t: typeof tab.value): void {
   tab.value = t
+  if (t === 'queue') loadOrderHistory()
+  if (t === 'order') {
+    orderView.value = 'home'
+    activeArtist.value = null
+    activeArtistName.value = ''
+    keyword.value = ''
+  }
   scrollTop()
 }
 
 watch(tab, scrollTop)
-watch(mode, scrollTop)
+watch([tab, orderView], syncHeaderHeight)
 // 可用项被清空时，若正停留在对应子页则自动退回包厢控制
 watch([interactions, customButtons], ([ints, btns]) => {
   if (tab.value === 'interaction' && ints.length === 0) switchTab('remote')
@@ -128,22 +175,139 @@ function notify(msg: string) {
 }
 
 async function loadArtists() {
+  const params: string[] = []
+  if (artistGender.value !== 'all') params.push('gender=' + artistGender.value)
+  if (artistKeyword.value.trim()) params.push('keyword=' + encodeURIComponent(artistKeyword.value.trim()))
+  const mySeq = ++artistSeq
   try {
-    const res = await get<Artist[]>('/api/artists')
-    artists.value = res || []
+    const res = await get<Artist[]>('/api/artists' + (params.length ? '?' + params.join('&') : ''))
+    if (mySeq === artistSeq) artists.value = res || []
   } catch (e: any) { notify(e.message) }
 }
 
-async function loadSongs() {
-  const params: string[] = ['page_size=100']
-  if (keyword.value.trim()) params.push('keyword=' + encodeURIComponent(keyword.value.trim()))
-  if (mode.value === 'initial' && activeInitial.value) params.push('initial=' + encodeURIComponent(activeInitial.value))
-  if (mode.value === 'artist' && activeArtist.value) params.push('artist_id=' + activeArtist.value)
-  if (mode.value === 'language' && activeLanguage.value) params.push('language=' + encodeURIComponent(activeLanguage.value))
+function onArtistSearchInput() {
+  if (artistTimer) clearTimeout(artistTimer)
+  artistTimer = window.setTimeout(() => loadArtists(), 260)
+}
+
+function clearArtistSearch() {
+  if (artistTimer) clearTimeout(artistTimer)
+  artistKeyword.value = ''
+  loadArtists()
+}
+
+async function loadOrderHistory() {
+  try {
+    orderHistory.value = await get<OrderHistoryEntry[]>('/api/order-history') || []
+  } catch (e: any) { notify(e.message) }
+}
+
+function pickQueueView(v: typeof queueView.value) {
+  queueView.value = v
+  if (v === 'history') loadOrderHistory()
+  scrollTop()
+}
+
+async function loadSongList(reset: boolean) {
+  if (reset) {
+    songs.value = []
+    listPage.value = 0
+    listTotal.value = 0
+    listHasMore.value = true
+    listLoading.value = true
+  } else {
+    if (listLoading.value || listLoadingMore.value || !listHasMore.value) return
+    listLoadingMore.value = true
+  }
+  const mySeq = ++listSeq
+  const params: string[] = ['page=' + (listPage.value + 1), 'page_size=' + PAGE_SIZE]
+  if (orderView.value === 'hot') params.push('sort=hot')
+  else if (orderView.value === 'new') params.push('sort=new')
+  else if (orderView.value === 'artist' && activeArtist.value) params.push('artist_id=' + activeArtist.value)
+  else if (orderView.value === 'search') {
+    if (keyword.value.trim()) params.push('keyword=' + encodeURIComponent(keyword.value.trim()))
+    if (activeInitial.value) params.push('initial=' + encodeURIComponent(activeInitial.value))
+    if (activeLanguage.value) params.push('language=' + encodeURIComponent(activeLanguage.value))
+  }
   try {
     const res = await get<{ items: Song[]; total: number }>('/api/songs?' + params.join('&'))
-    songs.value = res.items || []
-  } catch (e: any) { notify(e.message) }
+    if (mySeq !== listSeq) return
+    const items = res.items || []
+    songs.value = reset ? items : songs.value.concat(items)
+    listTotal.value = orderView.value === 'hot' ? Math.min(res.total || 0, HOT_LIMIT) : (res.total || 0)
+    listPage.value = listPage.value + 1
+    listHasMore.value = items.length > 0 && songs.value.length < listTotal.value
+    nextTick(() => onScroll())
+  } catch (e: any) {
+    if (mySeq === listSeq) notify(e.message)
+  } finally {
+    if (mySeq === listSeq) {
+      listLoading.value = false
+      listLoadingMore.value = false
+    }
+  }
+}
+
+function onScroll(): void {
+  if (!isSongListView() || !listHasMore.value || listLoading.value || listLoadingMore.value) return
+  const remain = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight)
+  if (remain < 180) loadSongList(false)
+}
+
+function openView(v: typeof orderView.value) {
+  orderView.value = v
+  activeArtist.value = null
+  activeArtistName.value = ''
+  keyword.value = ''
+  activeInitial.value = ''
+  activeLanguage.value = ''
+  showMoreFilters.value = false
+  scrollTop()
+  if (v === 'hot' || v === 'new' || v === 'search') loadSongList(true)
+  else if (v === 'artist') { artistKeyword.value = ''; loadArtists() }
+}
+
+function openArtistSongs(a: Artist) {
+  activeArtist.value = a.id
+  activeArtistName.value = a.name
+  scrollTop()
+  loadSongList(true)
+}
+
+function goOrderHome() {
+  if (orderView.value === 'artist' && activeArtist.value !== null) {
+    activeArtist.value = null
+    activeArtistName.value = ''
+    scrollTop()
+    return
+  }
+  openView('home')
+}
+
+function pickGender(g: typeof artistGender.value) {
+  artistGender.value = g
+  loadArtists()
+  scrollTop()
+}
+
+function onSearchInput() {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(() => loadSongList(true), 260)
+}
+
+function clearSearch() {
+  keyword.value = ''
+  loadSongList(true)
+}
+
+function pickInitial(l: string) {
+  activeInitial.value = activeInitial.value === l ? '' : l
+  loadSongList(true)
+}
+
+function pickLanguage(l: string) {
+  activeLanguage.value = activeLanguage.value === l ? '' : l
+  loadSongList(true)
 }
 
 async function loadState() {
@@ -166,30 +330,6 @@ function connectWS() {
   }
 }
 
-function setMode(m: typeof mode.value) {
-  mode.value = m
-  keyword.value = ''
-  activeInitial.value = ''
-  activeArtist.value = null
-  activeLanguage.value = ''
-  loadSongs()
-}
-
-function pickInitial(l: string) {
-  activeInitial.value = activeInitial.value === l ? '' : l
-  loadSongs()
-}
-
-function pickArtist(id: number) {
-  activeArtist.value = activeArtist.value === id ? null : id
-  loadSongs()
-}
-
-function pickLanguage(l: string) {
-  activeLanguage.value = activeLanguage.value === l ? '' : l
-  loadSongs()
-}
-
 function isQueued(songID: number): boolean {
   for (let i = 0; i < queue.value.length; i++) {
     if (queue.value[i].song_id === songID) return true
@@ -207,6 +347,18 @@ async function orderSong(song: Song) {
     })
     notify('✓ 已点：' + song.title)
   } catch (e: any) { notify(e.message) }
+}
+
+async function reorderHistory(e: OrderHistoryEntry) {
+  if (!profile.value || isQueued(e.song_id)) return
+  try {
+    snapshot.value = await post<Snapshot>('/api/queue', {
+      song_id: e.song_id,
+      added_by: profile.value.name,
+      added_by_avatar: profile.value.avatar
+    })
+    notify('✓ 已再点：' + (e.title || ('歌曲 #' + e.song_id)))
+  } catch (err: any) { notify(err.message) }
 }
 
 async function control(action: string, value?: any) {
@@ -292,27 +444,33 @@ function genderText(g: string): string {
 
 onMounted(() => {
   loadArtists()
-  loadSongs()
   loadState()
   connectWS()
+  syncHeaderHeight()
+  window.addEventListener('scroll', onScroll, { passive: true })
+  window.addEventListener('resize', syncHeaderHeight)
   clockTimer = window.setInterval(() => { nowTs.value = Date.now() }, 250)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('scroll', onScroll)
+  window.removeEventListener('resize', syncHeaderHeight)
   if (socket) socket.close()
   if (reconnectTimer) clearTimeout(reconnectTimer)
   if (toastTimer) clearTimeout(toastTimer)
+  if (searchTimer) clearTimeout(searchTimer)
+  if (artistTimer) clearTimeout(artistTimer)
   if (clockTimer) clearInterval(clockTimer)
 })
 </script>
 
 <template>
-  <div class="mobile-app">
+  <div class="mobile-app" :style="{ '--m-header-h': headerH + 'px' }">
     <div class="toast" v-if="toastMsg">{{ toastMsg }}</div>
 
     <!-- 未设置形象/昵称前，不渲染点歌界面 -->
     <template v-if="profile">
-    <header class="m-header">
+    <header class="m-header" ref="mHeader">
       <div class="brand-row">
         <div class="brand">阿熊 KTV <small>HOME KARAOKE</small></div>
         <button class="profile-chip" @click="openProfile" title="更换形象与昵称">
@@ -320,105 +478,221 @@ onUnmounted(() => {
           <span class="profile-chip-name">{{ profile ? profile.name : '设置身份' }}</span>
         </button>
       </div>
-      <div class="search-box" v-if="tab === 'order'">
-        <span style="color: var(--gold); font-size: 16px">⌕</span>
-        <input v-model="keyword" @input="loadSongs" placeholder="搜索歌名 / 歌手 / 拼音首字母" />
-        <button class="clear" v-if="keyword" @click="keyword = ''; loadSongs()">×</button>
-      </div>
-      <div class="mode-tabs" v-if="tab === 'order'">
-        <button v-for="m in (['title','initial','artist','language'] as const)" :key="m"
-          :class="{ active: mode === m }" @click="setMode(m)">
-          {{ { title: '按歌名', initial: '首字母', artist: '按歌手', language: '按语种' }[m] }}
-        </button>
+      <div class="search-box" v-if="tab === 'order' && orderView === 'search'">
+        <span class="search-ico">⌕</span>
+        <input v-model="keyword" @input="onSearchInput" placeholder="搜索歌名 / 歌手 / 拼音首字母" />
+        <button class="clear" v-if="keyword" @click="clearSearch">×</button>
       </div>
     </header>
 
     <!-- 点歌 -->
     <main class="content" v-if="tab === 'order'">
-      <template v-if="mode === 'initial'">
-        <div class="section-title"><b>拼音首字母选歌</b><span>{{ activeInitial || '全部' }}</span></div>
-        <div class="letter-grid">
-          <button v-for="l in initials" :key="l" :class="{ active: activeInitial === l }" @click="pickInitial(l)">{{ l }}</button>
+      <!-- 首页：四大点歌入口 -->
+      <template v-if="orderView === 'home'">
+        <div class="ktv-hero">
+          <div class="ktv-kicker">NOW SINGING · 欢唱此刻</div>
+          <div class="ktv-title">点歌台</div>
+          <div class="ktv-now" v-if="currentSong" @click="switchTab('queue')">
+            <span class="eq"><i></i><i></i><i></i></span>
+            <span class="ktv-now-label">正在播放</span>
+            <span class="ktv-now-song">{{ currentSong.title }}</span>
+            <span class="ktv-now-arrow">›</span>
+          </div>
+          <div class="ktv-now empty" v-else>大屏待机中 · 选首歌开场吧</div>
+        </div>
+
+        <div class="ktv-grid">
+          <button class="ktv-tile hot" @click="openView('hot')">
+            <span class="ktv-tile-glow"></span>
+            <span class="ktv-tile-icon">♨</span>
+            <span class="ktv-tile-body">
+              <span class="ktv-tile-title">热门歌曲</span>
+              <span class="ktv-tile-sub">点播排行 TOP 100</span>
+            </span>
+            <span class="ktv-tile-arrow">›</span>
+          </button>
+          <button class="ktv-tile new" @click="openView('new')">
+            <span class="ktv-tile-glow"></span>
+            <span class="ktv-tile-icon">✦</span>
+            <span class="ktv-tile-body">
+              <span class="ktv-tile-title">新歌速递</span>
+              <span class="ktv-tile-sub">最近添加新曲</span>
+            </span>
+            <span class="ktv-tile-arrow">›</span>
+          </button>
+          <button class="ktv-tile star" @click="openView('artist')">
+            <span class="ktv-tile-glow"></span>
+            <span class="ktv-tile-icon">★</span>
+            <span class="ktv-tile-body">
+              <span class="ktv-tile-title">歌星点歌</span>
+              <span class="ktv-tile-sub">男 · 女 · 组合</span>
+            </span>
+            <span class="ktv-tile-arrow">›</span>
+          </button>
+          <button class="ktv-tile search" @click="openView('search')">
+            <span class="ktv-tile-glow"></span>
+            <span class="ktv-tile-icon">⌕</span>
+            <span class="ktv-tile-body">
+              <span class="ktv-tile-title">歌名搜索</span>
+              <span class="ktv-tile-sub">查找全部歌曲</span>
+            </span>
+            <span class="ktv-tile-arrow">›</span>
+          </button>
+        </div>
+
+      </template>
+
+      <!-- 子页：歌曲列表（热门 / 新歌 / 搜索 / 某歌手） -->
+      <template v-else-if="isSongListView()">
+        <div class="subpage-head">
+          <button class="subpage-back" @click="goOrderHome">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
+            返回
+          </button>
+          <b>{{ orderView === 'hot' ? '热门歌曲' : orderView === 'new' ? '新歌速递' : orderView === 'artist' ? activeArtistName : '全部歌曲' }}</b>
+          <span v-if="listTotal">共 {{ listTotal }} 首</span>
+        </div>
+
+        <template v-if="orderView === 'search'">
+          <div class="chips compact">
+            <button class="chip" :class="{ active: !showMoreFilters }" @click="showMoreFilters = false">全部</button>
+            <button class="chip" :class="{ active: showMoreFilters }" @click="showMoreFilters = !showMoreFilters">更多筛选</button>
+          </div>
+          <template v-if="showMoreFilters">
+            <div class="chips compact">
+              <button class="chip" :class="{ active: activeLanguage === '' }" @click="pickLanguage('')">全部语种</button>
+              <button class="chip" v-for="l in languages" :key="l" :class="{ active: activeLanguage === l }" @click="pickLanguage(l)">{{ l }}</button>
+            </div>
+            <div class="letter-grid">
+              <button v-for="l in initials" :key="l" :class="{ active: activeInitial === l }" @click="pickInitial(l)">{{ l }}</button>
+            </div>
+          </template>
+        </template>
+
+        <div class="song-list" v-if="songs.length">
+          <div class="song-row" v-for="(s, i) in songs" :key="s.id"
+            :class="{ playing: currentSong && currentSong.id === s.id }">
+            <div class="song-no" :class="{ top: i < 3 }">{{ pad2(i + 1) }}</div>
+            <div class="song-main">
+              <div class="song-title">{{ s.title }}</div>
+              <div class="song-meta">
+                <span>{{ artistNames(s) }}</span>
+                <span class="tag" v-for="l in s.languages" :key="l">{{ l }}</span>
+                <span class="tag gold" v-if="s.media_type === 'video'">MV</span>
+                <span>{{ formatDuration(s.duration) }}</span>
+              </div>
+            </div>
+            <div class="song-actions">
+              <button class="order-btn" :disabled="isQueued(s.id)" :class="{ ordered: isQueued(s.id) }" @click="orderSong(s)">
+                {{ isQueued(s.id) ? '已点' : '点歌' }}
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="list-end" v-if="!listLoading && songs.length && !listHasMore">后面没有啦</div>
+        <div class="list-end" v-else-if="listLoadingMore">加载中...</div>
+        <div class="empty" v-else-if="!listLoading && !songs.length">
+          {{ orderView === 'search' && (keyword || activeInitial || activeLanguage) ? '没有找到匹配的歌曲' : '暂无歌曲，请先在后台扫描曲库' }}
         </div>
       </template>
-      <template v-if="mode === 'artist'">
-        <div class="section-title"><b>歌星点歌</b><span>共 {{ artists.length }} 位</span></div>
-        <div class="artist-grid">
-          <div class="artist-card" v-for="a in artists" :key="a.id" :class="{ active: activeArtist === a.id }" @click="pickArtist(a.id)">
+
+      <!-- 子页：歌星点歌（男女组合分类） -->
+      <template v-else>
+        <div class="subpage-head">
+          <button class="subpage-back" @click="goOrderHome">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
+            返回
+          </button>
+          <b>歌星点歌</b>
+          <span>共 {{ artists.length }} 位</span>
+        </div>
+        <div class="search-box artist-search">
+          <span class="search-ico">⌕</span>
+          <input v-model="artistKeyword" @input="onArtistSearchInput" placeholder="搜索歌星 / 拼音首字母" />
+          <button class="clear" v-if="artistKeyword" @click="clearArtistSearch">×</button>
+        </div>
+        <div class="chips compact">
+          <button class="chip" v-for="g in genderTabs" :key="g.key"
+            :class="{ active: artistGender === g.key }" @click="pickGender(g.key)">{{ g.label }}</button>
+        </div>
+        <div class="hint" v-if="artistGender === 'unknown'" style="font-size:11px;color:var(--muted);margin:-4px 0 10px">
+          未分类歌手可在后台「歌手管理」中设置男 / 女 / 组合
+        </div>
+        <div class="artist-grid" v-if="artists.length">
+          <div class="artist-card" v-for="a in artists" :key="a.id" @click="openArtistSongs(a)">
             <div class="artist-avatar">
               <img v-if="a.photo" :src="a.photo" :alt="a.name" style="width:100%;height:100%;border-radius:50%" />
               <span v-else>{{ avatarText(a.name) }}</span>
             </div>
             <div class="artist-name">{{ a.name }}</div>
-            <div class="artist-sub">{{ genderText(a.gender) }} {{ a.nationality }}</div>
+            <div class="artist-sub">{{ genderText(a.gender) }} {{ a.song_count || 0 }} 首</div>
           </div>
         </div>
+        <div class="empty" v-else>{{ artistKeyword.trim() ? '没有找到匹配的歌星' : '该分类暂无歌手' }}</div>
       </template>
-      <template v-if="mode === 'language'">
-        <div class="section-title"><b>语种点歌</b><span>{{ activeLanguage || '全部' }}</span></div>
-        <div class="chips">
-          <button class="chip" :class="{ active: activeLanguage === '' }" @click="pickLanguage('')">全部</button>
-          <button class="chip" v-for="l in languages" :key="l" :class="{ active: activeLanguage === l }" @click="pickLanguage(l)">{{ l }}</button>
-        </div>
-      </template>
-
-      <div class="section-title">
-        <b>{{ keyword ? '搜索结果' : (activeInitial || activeLanguage || activeArtist ? '筛选结果' : '热门曲库') }}</b>
-        <span>{{ songs.length }} 首</span>
-      </div>
-      <div class="song-list" v-if="songs.length">
-        <div class="song-row" v-for="(s, i) in songs" :key="s.id"
-          :class="{ playing: currentSong && currentSong.id === s.id }">
-          <div class="song-no" :class="{ top: i < 3 }">{{ pad2(i + 1) }}</div>
-          <div class="song-main">
-            <div class="song-title">{{ s.title }}</div>
-            <div class="song-meta">
-              <span>{{ artistNames(s) }}</span>
-              <span class="tag" v-for="l in s.languages" :key="l">{{ l }}</span>
-              <span class="tag gold" v-if="s.media_type === 'video'">MV</span>
-              <span>{{ formatDuration(s.duration) }}</span>
-            </div>
-          </div>
-          <div class="song-actions">
-            <button class="order-btn" :disabled="isQueued(s.id)" :class="{ ordered: isQueued(s.id) }" @click="orderSong(s)">
-              {{ isQueued(s.id) ? '已点' : '点歌' }}
-            </button>
-          </div>
-        </div>
-      </div>
-      <div class="empty" v-else>暂无歌曲，请先在后台扫描曲库</div>
     </main>
 
     <!-- 已点列表 -->
     <main class="content" v-if="tab === 'queue'">
-      <div class="queue-head">
-        <div class="section-title" style="margin:0"><b>已点歌曲</b><span>共 {{ queue.length }} 首</span></div>
-        <div class="queue-actions">
-          <button @click="clearQueue" style="color:var(--danger)">清空</button>
-        </div>
+      <div class="queue-tabs">
+        <button :class="{ active: queueView === 'current' }" @click="pickQueueView('current')">当前已点 ({{ queue.length }})</button>
+        <button :class="{ active: queueView === 'history' }" @click="pickQueueView('history')">历史已点 ({{ orderHistory.length }})</button>
       </div>
-      <div class="song-list" v-if="queue.length">
-        <div class="song-row" v-for="(it, i) in queue" :key="it.id"
-          :class="{ playing: i === 0 && it.prepared, preparing: !it.prepared }">
-          <div class="song-no" :class="{ top: i === 0 && it.prepared, preparing: !it.prepared }">
-            {{ !it.prepared ? '⋯' : (i === 0 ? '▶' : pad2(i)) }}
+      <template v-if="queueView === 'current'">
+        <div class="queue-head">
+          <div class="section-title" style="margin:0"><b>已点歌曲</b><span>共 {{ queue.length }} 首</span></div>
+          <div class="queue-actions">
+            <button @click="clearQueue" style="color:var(--danger)">清空</button>
           </div>
-          <div class="song-main">
-            <div class="song-title">{{ it.song ? it.song.title : '歌曲 #' + it.song_id }}</div>
-            <div class="song-meta">
-              <span>{{ it.song ? artistNames(it.song) : '' }}</span>
-              <span class="singer-chip"><img :src="avatarUrl(it.added_by_avatar)" alt="" />{{ singerOf(it) }}</span>
-              <span class="prep-tag pending" v-if="!it.prepared">准备中</span>
+        </div>
+        <div class="song-list" v-if="queue.length">
+          <div class="song-row" v-for="(it, i) in queue" :key="it.id"
+            :class="{ playing: i === 0 && it.prepared, preparing: !it.prepared }">
+            <div class="song-no" :class="{ top: i === 0 && it.prepared, preparing: !it.prepared }">
+              {{ !it.prepared ? '⋯' : (i === 0 ? '▶' : pad2(i)) }}
+            </div>
+            <div class="song-main">
+              <div class="song-title">{{ it.song ? it.song.title : '歌曲 #' + it.song_id }}</div>
+              <div class="song-meta">
+                <span>{{ it.song ? artistNames(it.song) : '' }}</span>
+                <span class="singer-chip"><img :src="avatarUrl(it.added_by_avatar)" alt="" />{{ singerOf(it) }}</span>
+                <span class="prep-tag pending" v-if="!it.prepared">准备中</span>
+              </div>
+            </div>
+            <div class="queue-item-btns">
+              <button v-if="i === 0" :disabled="!canSkip" :class="{ disabled: !canSkip }" @click="control('skip')">切歌</button>
+              <button v-else @click="playNextItem(it.id)">插队</button>
+              <button @click="removeItem(it.id)" style="color:var(--danger)">删除</button>
             </div>
           </div>
-          <div class="queue-item-btns">
-            <button v-if="i === 0" :disabled="!canSkip" :class="{ disabled: !canSkip }" @click="control('skip')">切歌</button>
-            <button v-else @click="playNextItem(it.id)">插队</button>
-            <button @click="removeItem(it.id)" style="color:var(--danger)">删除</button>
+        </div>
+        <div class="empty" v-else>还没有点歌，快去挑选吧</div>
+      </template>
+      <template v-else>
+        <div class="queue-head">
+          <div class="section-title" style="margin:0"><b>历史已点</b><span>共 {{ orderHistory.length }} 首</span></div>
+        </div>
+        <div class="song-list" v-if="orderHistory.length">
+          <div class="song-row" v-for="(h, i) in orderHistory" :key="h.song_id">
+            <div class="song-no" :class="{ top: i < 3 }">{{ pad2(i + 1) }}</div>
+            <div class="song-main">
+              <div class="song-title">{{ h.title || ('歌曲 #' + h.song_id) }}</div>
+              <div class="song-meta">
+                <span>{{ h.artists || '未知歌手' }}</span>
+                <span class="singer-chip"><img :src="avatarUrl(h.added_by_avatar)" alt="" />{{ h.added_by || '手机点歌' }}</span>
+                <span v-if="h.count > 1">点过 {{ h.count }} 次</span>
+                <span>{{ h.ordered_at }}</span>
+              </div>
+            </div>
+            <div class="song-actions">
+              <button class="order-btn" :disabled="isQueued(h.song_id)" :class="{ ordered: isQueued(h.song_id) }" @click="reorderHistory(h)">
+                {{ isQueued(h.song_id) ? '已点' : '再点' }}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-      <div class="empty" v-else>还没有点歌，快去挑选吧</div>
+        <div class="empty" v-else>还没有历史点歌记录</div>
+      </template>
     </main>
 
     <!-- 互动按钮列表 -->

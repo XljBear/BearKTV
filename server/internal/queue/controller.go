@@ -49,12 +49,13 @@ type Controller struct {
 	primaryTV           string              // 主大屏：由其上报播放进度，其余大屏只接收同步指令
 	interactionCooldown map[int64]time.Time // 每个互动按钮的全局冷却截止时间
 	hooks               *webhook.Dispatcher // API 回调分发器
+	history             *OrderHistory       // 历史已点（仅内存）
 }
 
 func (c *Controller) SetWebhook(d *webhook.Dispatcher) { c.hooks = d }
 
 func New(cfg *config.Config, store *db.Store, hub *ws.Hub) *Controller {
-	c := &Controller{cfg: cfg, store: store, hub: hub, interactionCooldown: map[int64]time.Time{}}
+	c := &Controller{cfg: cfg, store: store, hub: hub, interactionCooldown: map[int64]time.Time{}, history: &OrderHistory{}}
 	c.prep = prep.NewManager(cfg, store, c.onPrepared)
 	adCfg := *cfg
 	adCfg.PrepareDir = filepath.Join(cfg.PrepareDir, "ads")
@@ -70,6 +71,7 @@ func (c *Controller) Manager() *prep.Manager      { return c.prep }
 func (c *Controller) AdManager() *prep.Manager    { return c.adPrep }
 func (c *Controller) AdScanner() *media.AdScanner { return c.adScanner }
 func (c *Controller) Ticker() *TickerScheduler    { return c.ticker }
+func (c *Controller) History() *OrderHistory      { return c.history }
 
 type Snapshot struct {
 	Queue         []model.QueueItem        `json:"queue"`
@@ -672,6 +674,17 @@ func (c *Controller) Enqueue(songID int64, addedBy, addedByAvatar string) error 
 	if err != nil {
 		return err
 	}
+	title, artists := "", ""
+	if it.Song != nil {
+		title = it.Song.Title
+		for i, a := range it.Song.Artists {
+			if i > 0 {
+				artists += " / "
+			}
+			artists += a.Name
+		}
+	}
+	c.history.Record(it.SongID, title, artists, addedBy, addedByAvatar)
 	c.emitEnqueue(it)
 	c.EnsurePrepared()
 	c.maybeSendPlay()

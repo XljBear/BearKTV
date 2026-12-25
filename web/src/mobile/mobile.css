@@ -55,6 +55,10 @@
 .bottom-nav .ico { font-size: 20px; line-height: 1; }
 .badge { position: absolute; top: -4px; right: 12px; background: var(--danger); color: #fff; border-radius: 999px;
   font-size: 10px; min-width: 17px; height: 17px; line-height: 17px; text-align: center; padding: 0 4px; }
+.queue-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+.queue-tabs button { padding: 10px 0; border-radius: 10px; background: var(--panel); border: 1px solid var(--line);
+  color: var(--muted); font-size: 13px; font-weight: 700; }
+.queue-tabs button.active { background: linear-gradient(135deg, var(--gold), var(--gold2)); color: #241705; border-color: transparent; }
 .queue-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .queue-actions { display: flex; gap: 6px; }
 .queue-actions button { font-size: 12px; padding: 6px 10px; border-radius: 8px; background: rgba(255,255,255,.08); }
@@ -193,7 +197,10 @@ button.disabled, button:disabled { opacity: .38; cursor: not-allowed; }
 .profile-cancel { width: 100%; margin-top: 10px; padding: 6px; font-size: 12px; color: var(--muted); }
 
 /* 子页面（互动 / 特控）顶部：返回按钮 + 标题 */
-.subpage-head { display: flex; align-items: center; gap: 9px; margin: 6px 6px 14px; font-size: 13px; }
+.subpage-head { position: sticky; top: var(--m-header-h, 62px); z-index: 19;
+  display: flex; align-items: center; gap: 9px; margin: -12px -14px 12px; padding: 10px 20px;
+  background: rgba(11, 13, 23, .97); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line); font-size: 13px; }
 .subpage-head b { color: var(--gold); font-size: 15px; }
 .subpage-head span { color: var(--muted); font-size: 11px; margin-left: auto; }
 .subpage-back { display: inline-flex; align-items: center; gap: 2px; padding: 5px 11px 5px 6px;
@@ -229,4 +236,57 @@ button.disabled, button:disabled { opacity: .38; cursor: not-allowed; }
 .fx-btn.special { background: linear-gradient(135deg, rgba(77,227,208,.18), rgba(16,36,58,.9));
   border-color: rgba(77,227,208,.42); }
 .fx-btn.special .fx-name { color: #c6fff6; }
+
+/* 点歌首页：KTV 大屏风格四大入口 */
+.m-header { padding-bottom: 12px; }
+.search-box .search-ico { color: var(--gold); font-size: 18px; }
+.ktv-hero { position: relative; overflow: hidden; border-radius: 18px; padding: 18px 18px 16px;
+  background: radial-gradient(120% 100% at 85% 0%, #4a3219 0%, #1e2340 55%, #101428 100%);
+  border: 1px solid rgba(245,196,107,.24); box-shadow: 0 10px 30px rgba(0,0,0,.35); margin-bottom: 14px; }
+.ktv-hero::after { content: ''; position: absolute; right: -34px; top: -44px; width: 130px; height: 130px;
+  border-radius: 50%; background: radial-gradient(circle, rgba(245,196,107,.2), transparent 70%); pointer-events: none; }
+.ktv-kicker { font-size: 10px; letter-spacing: 2px; font-weight: 800; color: var(--gold); opacity: .9; }
+.ktv-title { font-size: 30px; font-weight: 900; letter-spacing: 3px; margin-top: 2px;
+  background: linear-gradient(90deg, #fff0c6, #f5c46b 55%, #e0983e); -webkit-background-clip: text;
+  background-clip: text; color: transparent; }
+.ktv-now { margin-top: 14px; display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+  border-radius: 11px; background: rgba(8,11,24,.62); border: 1px solid rgba(245,196,107,.18); font-size: 12px; }
+.ktv-now.empty { color: var(--muted); justify-content: center; }
+.ktv-now-label { color: var(--gold); font-weight: 700; flex-shrink: 0; }
+.ktv-now-song { color: var(--text); font-weight: 600; flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ktv-now-arrow { color: var(--muted); font-size: 18px; line-height: 1; }
+.eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 13px; flex-shrink: 0; }
+.eq i { width: 2px; background: var(--gold); border-radius: 2px; animation: eq-bounce .9s ease-in-out infinite; }
+.eq i:nth-child(1) { height: 7px; animation-delay: 0s; }
+.eq i:nth-child(2) { height: 13px; animation-delay: .2s; }
+.eq i:nth-child(3) { height: 9px; animation-delay: .4s; }
+@keyframes eq-bounce { 0%, 100% { transform: scaleY(.45); } 50% { transform: scaleY(1); } }
+
+.ktv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+.ktv-tile { position: relative; overflow: hidden; text-align: left; min-height: 134px; padding: 15px 14px 14px;
+  border-radius: 18px; display: flex; flex-direction: column; justify-content: space-between;
+  border: 1px solid rgba(255,255,255,.14); box-shadow: 0 8px 24px rgba(0,0,0,.35);
+  -webkit-tap-highlight-color: transparent; }
+.ktv-tile:active { transform: scale(.97); }
+.ktv-tile-glow { position: absolute; right: -26px; bottom: -36px; width: 108px; height: 108px; border-radius: 50%;
+  background: rgba(255,255,255,.09); pointer-events: none; }
+.ktv-tile-icon { position: relative; font-size: 28px; line-height: 1; font-weight: 800; color: #fff;
+  filter: drop-shadow(0 2px 8px rgba(0,0,0,.35)); }
+.ktv-tile-body { position: relative; display: flex; flex-direction: column; gap: 3px; }
+.ktv-tile-title { font-size: 19px; font-weight: 900; letter-spacing: 1px; color: #fff; text-shadow: 0 2px 10px rgba(0,0,0,.35); }
+.ktv-tile-sub { font-size: 11px; color: rgba(255,255,255,.72); }
+.ktv-tile-arrow { position: absolute; right: 12px; top: 12px; font-size: 22px; color: rgba(255,255,255,.55); line-height: 1; }
+.ktv-tile.hot { background: linear-gradient(145deg, #a44b20, #51202c 72%, #241528); border-color: rgba(255,190,120,.38); }
+.ktv-tile.new { background: linear-gradient(145deg, #16757a, #1b3b62 72%, #13203b); border-color: rgba(77,227,208,.38); }
+.ktv-tile.star { background: linear-gradient(145deg, #8b3273, #452359 72%, #201733); border-color: rgba(255,111,168,.38); }
+.ktv-tile.search { background: linear-gradient(145deg, #3d4ba8, #252f6c 72%, #141a36); border-color: rgba(150,175,255,.38); }
+.ktv-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; padding: 0 4px;
+  font-size: 12px; color: var(--muted); }
+.ktv-foot button { color: var(--gold); font-size: 12px; font-weight: 700; }
+
+.chips.compact { margin-bottom: 12px; gap: 7px; }
+.chips.compact .chip { padding: 6px 12px; font-size: 12px; }
+.artist-search { margin: 0 0 12px; height: 40px; }
+.list-end { text-align: center; color: var(--muted); font-size: 12px; padding: 18px 0 24px; letter-spacing: 1px; }
 

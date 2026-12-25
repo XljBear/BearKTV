@@ -90,6 +90,7 @@ func (s *Server) Router() *gin.Engine {
 		api.POST("/queue/:id/play-next", s.playNext)
 		api.DELETE("/queue/:id", s.deleteQueue)
 		api.DELETE("/queue", s.clearQueue)
+		api.GET("/order-history", s.listOrderHistory)
 		api.POST("/control", s.control)
 		api.GET("/interactions", s.listEnabledInteractions)
 		api.POST("/interactions/:id/trigger", s.triggerInteraction)
@@ -121,6 +122,7 @@ func (s *Server) Router() *gin.Engine {
 			admin.GET("/webhooks", s.getWebhooks)
 			admin.PUT("/webhooks", s.saveWebhooks)
 			admin.POST("/webhooks/test", s.testWebhook)
+			admin.POST("/order-history/clear", s.clearOrderHistory)
 			admin.POST("/songs", s.manualAddSong)
 			admin.PUT("/songs/batch", s.batchUpdateSongs)
 			admin.DELETE("/songs/batch", s.batchDeleteSongs)
@@ -1128,6 +1130,16 @@ func (s *Server) clearQueue(c *gin.Context) {
 		return
 	}
 	ok(c, s.ctrl.Snapshot())
+}
+
+// 历史已点仅保存在服务进程内存中，重启后自动清空
+func (s *Server) listOrderHistory(c *gin.Context) {
+	ok(c, s.ctrl.History().List())
+}
+
+func (s *Server) clearOrderHistory(c *gin.Context) {
+	s.ctrl.History().Clear()
+	ok(c, gin.H{"cleared": true})
 }
 
 func (s *Server) control(c *gin.Context) {

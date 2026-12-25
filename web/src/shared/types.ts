@@ -184,3 +184,13 @@ export interface WsMessage {
   type: string
   payload: any
 }
+
+export interface OrderHistoryEntry {
+  song_id: number
+  title: string
+  artists: string
+  added_by: string
+  added_by_avatar: string
+  ordered_at: string
+  count: number
+}

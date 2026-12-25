@@ -12,6 +12,8 @@ const ffmpegPath = ref('')
 const ffmpegBin = ref('')
 const ffprobeBin = ref('')
 const ffmpegSave = ref(false)
+const historyCount = ref(0)
+const historySaving = ref(false)
 
 async function loadSettings() {
   try {
@@ -47,7 +49,23 @@ async function savePrepareCount() {
   } catch (e: any) { emit('notify', e.message) } finally { preparingSave.value = false }
 }
 
-onMounted(loadSettings)
+async function loadHistoryCount() {
+  try {
+    const res = await get<any[]>('/api/order-history')
+    historyCount.value = Array.isArray(res) ? res.length : 0
+  } catch (e: any) { emit('notify', e.message) }
+}
+
+async function clearHistory() {
+  historySaving.value = true
+  try {
+    await post('/api/admin/order-history/clear')
+    historyCount.value = 0
+    emit('notify', '已清空历史已点')
+  } catch (e: any) { emit('notify', e.message) } finally { historySaving.value = false }
+}
+
+onMounted(() => { loadSettings(); loadHistoryCount() })
 
 async function changePassword() {
   saving.value = true
@@ -102,6 +120,16 @@ async function changePassword() {
           ffprobe <code>{{ ffprobeBin || 'ffprobe' }}</code><br />
           保存时会实际执行两个程序校验，配置目录后 ffprobe 只使用该目录内的程序；留空保存恢复默认，保存后无需重启。
         </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">历史已点</h3>
+        <div class="hint" style="margin-bottom:12px;line-height:1.7">
+          手机端「已点 → 历史已点」列表仅保存在服务内存中，服务重启后自动清空；当前记录 {{ historyCount }} 首。
+        </div>
+        <button class="gold-btn" :disabled="historySaving || historyCount === 0" @click="clearHistory">
+          {{ historySaving ? '清空中...' : '清空历史已点' }}
+        </button>
       </div>
     </div>
   </div>
