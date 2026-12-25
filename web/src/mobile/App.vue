@@ -94,7 +94,26 @@ const queuedCount = computed(() => queue.value.length)
 const headPrepared = computed(() => queue.value.length > 0 && queue.value[0].prepared)
 const canSkip = computed(() => headPrepared.value || queue.value.length === 1)
 const adMode = computed(() => !!snapshot.value.ad_mode)
-const volumePercent = computed(() => Math.round((state.value.volume || 0) * 100))
+const volumeFloatPercent = ref(0)
+const volumeFloatShow = ref(false)
+const volumeFloatFade = ref(false)
+let volumeFloatTimer: number | null = null
+let volumeFadeTimer: number | null = null
+function showVolumeFloat(percent: number) {
+  volumeFloatPercent.value = percent
+  volumeFloatShow.value = true
+  volumeFloatFade.value = false
+  if (volumeFloatTimer) clearTimeout(volumeFloatTimer)
+  if (volumeFadeTimer) clearTimeout(volumeFadeTimer)
+  volumeFloatTimer = window.setTimeout(() => {
+    volumeFloatFade.value = true
+    volumeFadeTimer = window.setTimeout(() => { volumeFloatShow.value = false }, 420)
+  }, 1200)
+}
+const progressPercent = computed(() => {
+  const d = state.value.duration || 0
+  return d > 0 ? Math.max(0, Math.min(100, Math.round((state.value.progress || 0) / d * 100))) : 0
+})
 const isMuted = computed(() => state.value.volume <= 0.001)
 const lastVolume = ref(0.8)
 const interactions = computed(() => snapshot.value.interactions || [])
@@ -378,20 +397,26 @@ function toggleRole() {
 
 function changeVolume(delta: number) {
   if (isMuted.value && delta > 0) {
-    control('volume', Math.min(1, (lastVolume.value || 0.8) + delta))
+    const next = Math.min(1, (lastVolume.value || 0.8) + delta)
+    control('volume', next)
+    showVolumeFloat(Math.round(next * 100))
     return
   }
   const next = Math.max(0, Math.min(1, state.value.volume + delta))
   if (next > 0) lastVolume.value = next
   control('volume', next)
+  showVolumeFloat(Math.round(next * 100))
 }
 
 function toggleMute() {
   if (isMuted.value) {
-    control('volume', lastVolume.value || 0.8)
+    const next = lastVolume.value || 0.8
+    control('volume', next)
+    showVolumeFloat(Math.round(next * 100))
   } else {
     if (state.value.volume > 0) lastVolume.value = state.value.volume
     control('volume', 0)
+    showVolumeFloat(0)
   }
 }
 
@@ -460,6 +485,8 @@ onUnmounted(() => {
   if (toastTimer) clearTimeout(toastTimer)
   if (searchTimer) clearTimeout(searchTimer)
   if (artistTimer) clearTimeout(artistTimer)
+  if (volumeFloatTimer) clearTimeout(volumeFloatTimer)
+  if (volumeFadeTimer) clearTimeout(volumeFadeTimer)
   if (clockTimer) clearInterval(clockTimer)
 })
 </script>
@@ -467,6 +494,19 @@ onUnmounted(() => {
 <template>
   <div class="mobile-app" :style="{ '--m-header-h': headerH + 'px' }">
     <div class="toast" v-if="toastMsg">{{ toastMsg }}</div>
+    <div class="volume-float" :class="{ fading: volumeFloatFade }" v-if="volumeFloatShow">
+      <div class="vf-ico">
+        <svg v-if="volumeFloatPercent === 0" viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.59 1.41L15.17 12l1.42 1.41-1.41 1.42L13.76 13.4 12.34 14.8l-1.41-1.41 1.41-1.42-1.41-1.41 1.41-1.42 1.42 1.41 1.42-1.41 1.41 1.42z"/></svg>
+        <svg v-else viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"/></svg>
+      </div>
+      <div class="vf-body">
+        <div class="vf-top">
+          <span class="vf-value">{{ volumeFloatPercent }}<small>%</small></span>
+          <span class="vf-label">{{ volumeFloatPercent === 0 ? '已静音' : '音量' }}</span>
+        </div>
+        <div class="vf-bar"><span :class="{ muted: volumeFloatPercent === 0 }" :style="{ width: volumeFloatPercent + '%' }"></span></div>
+      </div>
+    </div>
 
     <!-- 未设置形象/昵称前，不渲染点歌界面 -->
     <template v-if="profile">
@@ -702,7 +742,7 @@ onUnmounted(() => {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
           返回
         </button>
-        <b>互动玩法</b><span>点击上屏 · 5秒冷却</span>
+        <b>互动玩法</b><span>点击上屏</span>
       </div>
       <div class="fx-grid list" v-if="interactions.length">
         <button v-for="a in interactions" :key="a.id" class="fx-btn"
@@ -741,11 +781,38 @@ onUnmounted(() => {
 
     <!-- 包厢控制 -->
     <main class="content" v-if="tab === 'remote'">
-      <div class="room-header">
-        <div class="room-title">包厢控制</div>
-        <div class="room-sub">{{ currentSong ? currentSong.title : '当前没有正在播放的曲目' }}</div>
+      <div class="room-hero">
+        <div class="room-kicker">ROOM CONTROL · 包厢掌控</div>
+        <div class="room-hero-top">
+          <div class="room-hero-title">包厢控制</div>
+          <span class="room-live" :class="{ idle: !state.playing || state.paused }">
+            <i v-if="state.playing && !state.paused"></i>{{ !state.playing ? '待机中' : state.paused ? '已暂停' : '演唱中' }}
+          </span>
+        </div>
+        <div class="room-now" v-if="currentSong" @click="switchTab('queue')">
+          <span class="eq" v-if="state.playing && !state.paused"><i></i><i></i><i></i></span>
+          <img v-if="queue[0] && queue[0].added_by_avatar" class="room-now-avatar"
+            :src="avatarUrl(queue[0].added_by_avatar)" alt="" />
+          <div class="room-now-info">
+            <div class="room-now-title">{{ currentSong.title }}</div>
+            <div class="room-now-meta">
+              <span>{{ artistNames(currentSong) }}</span>
+              <span v-if="queue[0]">· {{ singerOf(queue[0]) }} 点播</span>
+            </div>
+          </div>
+          <span class="room-now-arrow">›</span>
+        </div>
+        <div class="room-now empty" v-else>大屏待机中 · 点首歌开场吧</div>
+        <div class="room-progress" v-if="currentSong">
+          <div class="room-progress-bar"><span :style="{ width: progressPercent + '%' }"></span></div>
+          <div class="room-progress-time">
+            <span>{{ formatDuration(state.progress) }}</span>
+            <span>{{ formatDuration(state.duration) }}</span>
+          </div>
+        </div>
       </div>
 
+      <div class="room-section-title"><span>播放控制</span><small>PLAYBACK</small></div>
       <div class="circle-grid">
         <button class="circle-btn primary" :disabled="adMode" :class="{ disabled: adMode }" @click="control(state.paused || !state.playing ? 'resume' : 'pause')">
           <span class="circle-ico">
@@ -783,16 +850,20 @@ onUnmounted(() => {
           </span>
           <span class="circle-label">{{ isMuted ? '取消静音' : '静音' }}</span>
         </button>
-        <button v-if="interactions.length" class="circle-btn" @click="switchTab('interaction')">
-          <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l2.2 6.2L20.5 10l-6.3 1.8L12 18l-2.2-6.2L3.5 10l6.3-1.8L12 2zm6.5 13l1 2.8 2.8 1-2.8 1-1 2.8-1-2.8-2.8-1 2.8-1 1-2.8z"/></svg></span>
-          <span class="circle-label">互动</span>
+      </div>
+
+      <div class="room-shortcuts" v-if="interactions.length || customButtons.length">
+        <button v-if="interactions.length" class="room-shortcut fx" @click="switchTab('interaction')">
+          <span class="rs-ico">✦</span>
+          <span class="rs-body"><b>互动玩法</b><small>{{ interactions.length }} 个特效 · 点击上屏</small></span>
+          <span class="rs-arrow">›</span>
         </button>
-        <button v-if="customButtons.length" class="circle-btn custom" @click="switchTab('special')">
-          <span class="circle-ico"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M13 2L4 14h6l-1 8 11-12h-6l1-8z"/></svg></span>
-          <span class="circle-label">特控</span>
+        <button v-if="customButtons.length" class="room-shortcut custom" @click="switchTab('special')">
+          <span class="rs-ico">⚡</span>
+          <span class="rs-body"><b>特控指令</b><small>{{ customButtons.length }} 个按钮 · 一键触发</small></span>
+          <span class="rs-arrow">›</span>
         </button>
       </div>
-      <div class="room-volume">当前音量 {{ volumePercent }}%</div>
     </main>
 
     <nav class="bottom-nav">
