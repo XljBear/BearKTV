@@ -81,7 +81,7 @@ func assertPlans(t *testing.T, s *Scanner, plans map[string]ImportMeta, want map
 	}
 }
 
-// 规则 3：按精确片段计数，张弛与张池是两个人，各出现 1 次时不创建艺人
+// 规则 3：按精确片段计数，张弛与张池是两个人；计数为 1 但首段像人名时也创建艺人，绝不近似合并
 func TestPlanNewFilesCounting(t *testing.T) {
 	s := newTestScanner(t)
 	files := []pendingFile{
@@ -97,8 +97,8 @@ func TestPlanNewFilesCounting(t *testing.T) {
 		t.Fatalf("planNewFiles: %v", err)
 	}
 	byID := artistNames(t, s)
-	if len(byID) != 1 {
-		t.Fatalf("期望只创建艺人王菲，实际 %v", byID)
+	if len(byID) != 4 {
+		t.Fatalf("期望创建艺人王菲、张池、张弛、李亮，实际 %v", byID)
 	}
 	assertPlans(t, s, plans, map[string]struct {
 		title   string
@@ -107,9 +107,9 @@ func TestPlanNewFilesCounting(t *testing.T) {
 		"1/王菲 - 雨夜.mkv":   {title: "雨夜", artists: []string{"王菲"}},
 		"1/王菲 - 天亮了.mkv":  {title: "天亮了", artists: []string{"王菲"}},
 		"1/快乐你我 - 王菲.mkv": {title: "快乐你我", artists: []string{"王菲"}},
-		"1/张池 - 你的心愿.mkv": {title: "张池 - 你的心愿", artists: []string{}},
-		"1/张弛 梦中情歌.mkv":   {title: "张弛 梦中情歌", artists: []string{}},
-		"1/李亮 - 太挑剔.mkv":  {title: "李亮 - 太挑剔", artists: []string{}},
+		"1/张池 - 你的心愿.mkv": {title: "你的心愿", artists: []string{"张池"}},
+		"1/张弛 梦中情歌.mkv":   {title: "梦中情歌", artists: []string{"张弛"}},
+		"1/李亮 - 太挑剔.mkv":  {title: "太挑剔", artists: []string{"李亮"}},
 	})
 }
 
@@ -129,8 +129,8 @@ func TestPlanNewFilesCountingWithRepeatedName(t *testing.T) {
 		t.Fatalf("planNewFiles: %v", err)
 	}
 	byID := artistNames(t, s)
-	if len(byID) != 2 {
-		t.Fatalf("期望创建艺人王菲、张弛，实际 %v", byID)
+	if len(byID) != 3 {
+		t.Fatalf("期望创建艺人王菲、张弛、李亮，实际 %v", byID)
 	}
 	assertPlans(t, s, plans, map[string]struct {
 		title   string
@@ -141,7 +141,7 @@ func TestPlanNewFilesCountingWithRepeatedName(t *testing.T) {
 		"1/快乐你我 - 王菲.mkv": {title: "快乐你我", artists: []string{"王菲"}},
 		"1/张弛 - 你的心愿.mkv": {title: "你的心愿", artists: []string{"张弛"}},
 		"1/张弛 梦中情歌.mkv":   {title: "梦中情歌", artists: []string{"张弛"}},
-		"1/李亮 - 太挑剔.mkv":  {title: "李亮 - 太挑剔", artists: []string{}},
+		"1/李亮 - 太挑剔.mkv":  {title: "太挑剔", artists: []string{"李亮"}},
 	})
 }
 
@@ -230,9 +230,41 @@ func TestPlanNewFilesNameArtist(t *testing.T) {
 	}{
 		"1/快乐你我 - 王菲.mkv": {title: "快乐你我", artists: []string{"王菲"}},
 		"1/王菲－雨夜.mkv":     {title: "雨夜", artists: []string{"王菲"}},
-		"1/李亮 - 太挑剔.mkv":  {title: "李亮 - 太挑剔", artists: []string{}},
+		"1/李亮 - 太挑剔.mkv":  {title: "太挑剔", artists: []string{"李亮"}},
 	})
-	if len(artistNames(t, s)) != 1 {
-		t.Errorf("单文件计数不应创建新艺人，实际: %v", artistNames(t, s))
+	if len(artistNames(t, s)) != 2 {
+		t.Errorf("期望已有王菲 + 推断出的李亮，实际: %v", artistNames(t, s))
 	}
+}
+
+// 计数为 1 时只对「首段像中文人名」的文件创建艺人；首段不像人名或无分隔符时不创建
+func TestPlanNewFilesSinglePersonName(t *testing.T) {
+	s := newTestScanner(t)
+	files := []pendingFile{
+		{rel: "1/李亮 - 太挑剔.mkv", md5: "1"},
+		{rel: "1/欧阳娜娜 晚风.mkv", md5: "2"},
+		{rel: "1/周杰伦.mkv", md5: "3"},
+		{rel: "1/雨夜 - 红豆.mkv", md5: "4"},
+		{rel: "1/快乐你我 - 梦中情歌.mkv", md5: "5"},
+		{rel: "1/王老吉 - 凉茶.mkv", md5: "6"},
+	}
+	plans, err := s.planNewFiles(files)
+	if err != nil {
+		t.Fatalf("planNewFiles: %v", err)
+	}
+	byID := artistNames(t, s)
+	if len(byID) != 2 {
+		t.Fatalf("期望只创建艺人李亮、欧阳娜娜，实际 %v", byID)
+	}
+	assertPlans(t, s, plans, map[string]struct {
+		title   string
+		artists []string
+	}{
+		"1/李亮 - 太挑剔.mkv":    {title: "太挑剔", artists: []string{"李亮"}},
+		"1/欧阳娜娜 晚风.mkv":     {title: "晚风", artists: []string{"欧阳娜娜"}},
+		"1/周杰伦.mkv":         {title: "周杰伦", artists: []string{}},
+		"1/雨夜 - 红豆.mkv":     {title: "雨夜 - 红豆", artists: []string{}},
+		"1/快乐你我 - 梦中情歌.mkv": {title: "快乐你我 - 梦中情歌", artists: []string{}},
+		"1/王老吉 - 凉茶.mkv":    {title: "王老吉 - 凉茶", artists: []string{}},
+	})
 }
