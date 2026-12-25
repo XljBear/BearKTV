@@ -87,6 +87,10 @@ function singerOf(it: QueueItem): string {
   return it.added_by || '手机点歌'
 }
 
+function isSelf(it: QueueItem): boolean {
+  return !!profile.value && (it.added_by || '') === profile.value.name
+}
+
 const state = computed(() => snapshot.value.state)
 const queue = computed(() => snapshot.value.queue)
 const currentSong = computed(() => queue.value[0] ? queue.value[0].song : null)
@@ -685,24 +689,34 @@ onUnmounted(() => {
             <button @click="clearQueue" style="color:var(--danger)">清空</button>
           </div>
         </div>
-        <div class="song-list" v-if="queue.length">
-          <div class="song-row" v-for="(it, i) in queue" :key="it.id"
-            :class="{ playing: i === 0 && it.prepared, preparing: !it.prepared }">
-            <div class="song-no" :class="{ top: i === 0 && it.prepared, preparing: !it.prepared }">
-              {{ !it.prepared ? '⋯' : (i === 0 ? '▶' : pad2(i)) }}
-            </div>
-            <div class="song-main">
-              <div class="song-title">{{ it.song ? it.song.title : '歌曲 #' + it.song_id }}</div>
-              <div class="song-meta">
-                <span>{{ it.song ? artistNames(it.song) : '' }}</span>
-                <span class="singer-chip"><img :src="avatarUrl(it.added_by_avatar)" alt="" />{{ singerOf(it) }}</span>
-                <span class="prep-tag pending" v-if="!it.prepared">准备中</span>
+        <div class="chat-list" v-if="queue.length">
+          <div class="chat-msg" v-for="(it, i) in queue" :key="it.id" :class="{ self: isSelf(it) }">
+            <img class="chat-avatar" :src="avatarUrl(it.added_by_avatar)" :alt="singerOf(it)" />
+            <div class="chat-col">
+              <div class="chat-nick">{{ singerOf(it) }}</div>
+              <div class="chat-bubble" :class="{ playing: i === 0 && it.prepared, preparing: !it.prepared }">
+                <div class="chat-song-title">{{ it.song ? it.song.title : '歌曲 #' + it.song_id }}</div>
+                <div class="chat-song-sub">{{ it.song ? artistNames(it.song) : '' }}</div>
+                <div class="chat-voice" :class="{ active: i === 0 && it.prepared }">
+                  <span class="cv-ico">
+                    <svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"/></svg>
+                  </span>
+                  <span class="cv-track">
+                    <span class="cv-fill" :style="{ width: (i === 0 && it.prepared ? progressPercent : 0) + '%' }"></span>
+                  </span>
+                  <span class="cv-time">{{ i === 0 && it.prepared ? formatDuration(state.progress) : formatDuration(it.song ? it.song.duration : 0) }}</span>
+                </div>
+                <div class="chat-foot">
+                  <span class="chat-tag" v-if="!it.prepared">准备中</span>
+                  <span class="chat-tag live" v-else-if="i === 0">♪ 演唱中</span>
+                  <span class="chat-tag" v-else>待唱 {{ pad2(i) }}</span>
+                  <div class="chat-btns">
+                    <button v-if="i === 0" :disabled="!canSkip" :class="{ disabled: !canSkip }" @click="control('skip')">切歌</button>
+                    <button v-else @click="playNextItem(it.id)">插队</button>
+                    <button class="danger" @click="removeItem(it.id)">删除</button>
+                  </div>
+                </div>
               </div>
-            </div>
-            <div class="queue-item-btns">
-              <button v-if="i === 0" :disabled="!canSkip" :class="{ disabled: !canSkip }" @click="control('skip')">切歌</button>
-              <button v-else @click="playNextItem(it.id)">插队</button>
-              <button @click="removeItem(it.id)" style="color:var(--danger)">删除</button>
             </div>
           </div>
         </div>
