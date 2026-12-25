@@ -173,6 +173,65 @@ func TestPlanNewFilesDistinctSimilarNames(t *testing.T) {
 	})
 }
 
+// 同一文件名内重复的歌词/副歌只计 1 次（如「蔡依林-Love Love Love」），且常见英文词不作歌手
+func TestPlanNewFilesRepeatedWordInOneFile(t *testing.T) {
+	// 情况 A：蔡依林已存在（规则 2）
+	s := newTestScanner(t)
+	a := model.Artist{Name: "蔡依林"}
+	if err := s.store.SaveArtist(&a); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := s.planNewFiles([]pendingFile{{rel: "1/test/蔡依林-Love Love Love.mkv", md5: "1"}})
+	if err != nil {
+		t.Fatalf("planNewFiles: %v", err)
+	}
+	assertPlans(t, s, plans, map[string]struct {
+		title   string
+		artists []string
+	}{
+		"1/test/蔡依林-Love Love Love.mkv": {title: "Love Love Love", artists: []string{"蔡依林"}},
+	})
+	if len(artistNames(t, s)) != 1 {
+		t.Fatalf("不应创建额外艺人，实际: %v", artistNames(t, s))
+	}
+
+	// 情况 B：蔡依林不存在（规则 3 首段人名推断）
+	s2 := newTestScanner(t)
+	plans2, err := s2.planNewFiles([]pendingFile{{rel: "1/test/蔡依林-Love Love Love.mkv", md5: "1"}})
+	if err != nil {
+		t.Fatalf("planNewFiles: %v", err)
+	}
+	assertPlans(t, s2, plans2, map[string]struct {
+		title   string
+		artists []string
+	}{
+		"1/test/蔡依林-Love Love Love.mkv": {title: "Love Love Love", artists: []string{"蔡依林"}},
+	})
+	if len(artistNames(t, s2)) != 1 {
+		t.Fatalf("应只创建艺人蔡依林，实际: %v", artistNames(t, s2))
+	}
+
+	// 情况 C：Love 即使跨多个文件出现也不应被当作歌手
+	s3 := newTestScanner(t)
+	plans3, err := s3.planNewFiles([]pendingFile{
+		{rel: "1/Love - 故事.mkv", md5: "1"},
+		{rel: "1/Love - 童话.mkv", md5: "2"},
+	})
+	if err != nil {
+		t.Fatalf("planNewFiles: %v", err)
+	}
+	if len(artistNames(t, s3)) != 0 {
+		t.Fatalf("不应创建艺人 Love，实际: %v", artistNames(t, s3))
+	}
+	assertPlans(t, s3, plans3, map[string]struct {
+		title   string
+		artists []string
+	}{
+		"1/Love - 故事.mkv": {title: "Love - 故事", artists: []string{}},
+		"1/Love - 童话.mkv": {title: "Love - 童话", artists: []string{}},
+	})
+}
+
 // 规则 1：上级目录名匹配已存在歌手
 func TestPlanNewFilesDirArtist(t *testing.T) {
 	s := newTestScanner(t)

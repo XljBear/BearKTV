@@ -134,10 +134,48 @@ func stripArtistSubstring(title, artistName string) (string, bool) {
 	return title, false
 }
 
-// validInferToken 过滤明显不适合作为新歌手名的片段（单字、纯数字、过长片段等）
+// 明显不是歌手名的常见歌名/歌词/标记词（大小写不敏感）
+var nonArtistWords = map[string]bool{
+	// 英文高频歌词与歌名用词
+	"love": true, "baby": true, "yeah": true, "oh": true, "ooh": true, "aah": true,
+	"my": true, "the": true, "a": true, "an": true, "you": true, "your": true,
+	"me": true, "we": true, "us": true, "it": true, "is": true, "not": true,
+	"no": true, "yes": true, "ok": true, "okay": true, "hey": true, "hello": true,
+	"and": true, "or": true, "but": true, "for": true, "with": true, "feat": true,
+	"ft": true, "of": true, "in": true, "on": true, "at": true, "to": true,
+	"all": true, "one": true, "two": true, "three": true, "again": true,
+	"forever": true, "tonight": true, "today": true, "yesterday": true, "tomorrow": true,
+	"star": true, "stars": true, "moon": true, "sun": true, "rain": true, "sky": true,
+	"blue": true, "red": true, "white": true, "black": true, "green": true, "pink": true,
+	"night": true, "day": true, "time": true, "life": true, "world": true, "home": true,
+	"heart": true, "dream": true, "dreams": true, "song": true, "songs": true,
+	"music": true, "live": true, "remix": true, "cover": true, "karaoke": true,
+	"ktv": true, "mv": true, "hd": true, "official": true, "video": true,
+	"audio": true, "version": true, "instrumental": true, "classic": true,
+	"best": true, "new": true, "old": true, "free": true, "true": true, "real": true,
+	"feel": true, "feeling": true, "kiss": true, "dance": true, "party": true,
+	"rock": true, "pop": true, "jazz": true, "happy": true, "sad": true,
+	"lonely": true, "sweet": true, "crazy": true, "beautiful": true, "pretty": true,
+	"angel": true, "girl": true, "boy": true, "man": true, "woman": true,
+	"friend": true, "friends": true, "always": true, "never": true, "maybe": true,
+	"please": true, "sorry": true, "thanks": true, "want": true, "need": true,
+	"let": true, "go": true, "come": true, "back": true, "down": true, "up": true,
+	"out": true, "here": true, "there": true, "what": true, "who": true, "why": true,
+	// 中文常见标记词
+	"伴奏": true, "原唱": true, "合唱": true, "群星": true, "国语": true, "粤语": true,
+	"英语": true, "日语": true, "韩语": true, "闽南语": true, "现场": true, "演唱会": true,
+	"高清": true, "纯音乐": true, "舞曲": true, "串烧": true, "情歌": true, "新歌": true,
+	"老歌": true, "翻唱": true, "经典": true, "精选": true, "独唱": true, "对唱": true,
+	"主题曲": true, "片尾曲": true, "插曲": true, "音乐": true, "歌曲": true,
+}
+
+// validInferToken 过滤明显不适合作为新歌手名的片段（单字、纯数字、过长片段、常见非歌手词等）
 func validInferToken(s string) bool {
 	rs := []rune(s)
 	if len(rs) < 2 || len(rs) > 12 {
+		return false
+	}
+	if nonArtistWords[strings.ToLower(strings.TrimSpace(s))] {
 		return false
 	}
 	for _, r := range rs {
@@ -377,13 +415,17 @@ func (s *Scanner) planNewFiles(files []pendingFile) (map[string]ImportMeta, erro
 	return plans, nil
 }
 
-// inferNewArtists 执行规则 3：出现 >= 2 次的精确片段，或计数为 1 且位于首段、像中文人名的片段，
-// 创建新艺人；不做近似/错字合并，同音/近形但字面不同的名字仍是不同艺人。
+// inferNewArtists 执行规则 3：按「跨文件出现次数」统计精确片段，>= 2 个不同文件出现的片段作为新艺人；
+// 或者单个文件里首段像中文人名（如「李亮 - 太挑剔」）也创建新艺人。
+// 同一文件内重复多次的歌词/副歌（如「Love Love Love」）只计 1 次，避免误判为歌手；
+// 同时不做近似/错字合并，同音/近形但字面不同的名字仍是不同艺人。
 func (s *Scanner) inferNewArtists(items []*inferCandidate) map[string][]int64 {
 	counts := map[string]int{}
 	for _, it := range items {
+		seen := map[string]bool{}
 		for _, c := range it.chunks {
-			if validInferToken(c.text) {
+			if !seen[c.text] && validInferToken(c.text) {
+				seen[c.text] = true
 				counts[c.text]++
 			}
 		}
