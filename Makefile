@@ -13,7 +13,7 @@ GOOS        ?= $(HOST_GOOS)
 GOARCH      ?= $(HOST_GOARCH)
 EXT         := $(if $(filter windows,$(GOOS)),.exe,)
 # 交叉编译时自动按平台命名，避免覆盖本机二进制；可用 OUTPUT=... 覆盖
-SUFFIX      := $(if $(filter $(HOST_GOOS)/$(HOST_GOARCH),$(GOOS)/$(GOARCH)),,$(GOOS)-$(GOARCH)-)
+SUFFIX      := $(if $(filter $(HOST_GOOS)/$(HOST_GOARCH),$(GOOS)/$(GOARCH)),,-$(GOOS)-$(GOARCH))
 OUTPUT      ?= bin/homektv$(SUFFIX)$(EXT)
 GO_OUT      := $(CURDIR)/$(OUTPUT)
 
