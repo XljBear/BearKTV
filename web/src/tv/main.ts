@@ -32,6 +32,8 @@ const qrImg = document.getElementById('tv-qr') as HTMLImageElement
 const tickerEl = document.getElementById('tv-ticker') as HTMLDivElement
 const tickerTrack = document.getElementById('tv-ticker-track') as HTMLDivElement
 const songCardEl = document.getElementById('tv-song-card') as HTMLDivElement
+const songAvatarBox = document.getElementById('tv-song-avatar') as HTMLDivElement
+const songMetaEl = document.querySelector('#tv-song-card .tv-song-meta') as HTMLDivElement
 const songAvatarImg = document.getElementById('tv-song-avatar-img') as HTMLImageElement
 const songAvatarText = document.getElementById('tv-song-avatar-text') as HTMLSpanElement
 const songTitleEl = document.getElementById('tv-song-title') as HTMLDivElement
@@ -39,6 +41,8 @@ const songArtistEl = document.getElementById('tv-song-artist') as HTMLDivElement
 const upcomingEl = document.getElementById('tv-upcoming') as HTMLDivElement
 const upcomingTitleEl = document.getElementById('tv-upcoming-title') as HTMLDivElement
 const upcomingArtistEl = document.getElementById('tv-upcoming-artist') as HTMLDivElement
+const upcomingAvatarBox = document.getElementById('tv-upcoming-avatar') as HTMLDivElement
+const upcomingInfoEl = document.querySelector('#tv-upcoming .tv-song-info') as HTMLDivElement
 const upcomingAvatarImg = document.getElementById('tv-upcoming-avatar-img') as HTMLImageElement
 const upcomingAvatarText = document.getElementById('tv-upcoming-avatar-text') as HTMLSpanElement
 const songSingerEl = document.getElementById('tv-song-singer') as HTMLDivElement
@@ -387,6 +391,40 @@ function setSinger(box: HTMLDivElement, img: HTMLImageElement, nameEl: HTMLEleme
   box.style.display = 'inline-flex'
 }
 
+// 艺人头像：仅在配置了头像且图片加载成功时显示圆圈，否则隐藏整个头像位并去掉文字左侧留白
+function setArtistAvatar(box: HTMLDivElement, info: HTMLDivElement, img: HTMLImageElement,
+  text: HTMLElement, photo: string): void {
+  if (!box) return
+  function hide(): void {
+    box.style.display = 'none'
+    if (info) info.style.marginLeft = '0'
+  }
+  function show(): void {
+    if (img.getAttribute('src') !== photo) return
+    box.style.display = ''
+    if (info) info.style.marginLeft = ''
+    img.style.display = 'block'
+    text.style.display = 'none'
+  }
+  if (!photo) {
+    hide()
+    return
+  }
+  if (img.getAttribute('src') === photo) {
+    if (img.style.display === 'block') show()
+    return
+  }
+  box.style.display = ''
+  if (info) info.style.marginLeft = ''
+  img.style.display = 'none'
+  text.style.display = 'block'
+  img.onload = show
+  img.onerror = function () {
+    if (img.getAttribute('src') === photo) hide()
+  }
+  img.src = photo
+}
+
 // 一首歌快结束时右上角预告下一首；无下一首则显示「没有更多已点歌曲」提醒
 function showUpcoming(payload: any): void {
   if (!upcomingEl) return
@@ -402,21 +440,7 @@ function showUpcoming(payload: any): void {
     if (!photo && artists[i].photo) photo = artists[i].photo || ''
   }
   upcomingArtistEl.textContent = names.length ? names.join(' / ') : '未知歌手'
-  upcomingAvatarText.textContent = names.length ? names[0].slice(0, 1) : '歌'
-  if (photo) {
-    upcomingAvatarImg.onload = function () {
-      upcomingAvatarImg.style.display = 'block'
-      upcomingAvatarText.style.display = 'none'
-    }
-    upcomingAvatarImg.onerror = function () {
-      upcomingAvatarImg.style.display = 'none'
-      upcomingAvatarText.style.display = 'block'
-    }
-    upcomingAvatarImg.src = photo
-  } else {
-    upcomingAvatarImg.style.display = 'none'
-    upcomingAvatarText.style.display = 'block'
-  }
+  setArtistAvatar(upcomingAvatarBox, upcomingInfoEl, upcomingAvatarImg, upcomingAvatarText, photo)
   setSinger(upcomingSingerEl, upcomingSingerImg, upcomingSingerName, payload.added_by || '', payload.added_by_avatar || '')
   upcomingEl.style.display = 'flex'
   void upcomingEl.offsetWidth
@@ -449,21 +473,7 @@ function showSongCard(data: PlayData): void {
     if (!photo && artists[i].photo) photo = artists[i].photo || ''
   }
   songArtistEl.textContent = names.length ? names.join(' / ') : '未知歌手'
-  songAvatarText.textContent = names.length ? names[0].slice(0, 1) : '歌'
-  if (photo) {
-    songAvatarImg.onload = function () {
-      songAvatarImg.style.display = 'block'
-      songAvatarText.style.display = 'none'
-    }
-    songAvatarImg.onerror = function () {
-      songAvatarImg.style.display = 'none'
-      songAvatarText.style.display = 'block'
-    }
-    songAvatarImg.src = photo
-  } else {
-    songAvatarImg.style.display = 'none'
-    songAvatarText.style.display = 'block'
-  }
+  setArtistAvatar(songAvatarBox, songMetaEl, songAvatarImg, songAvatarText, photo)
   setSinger(songSingerEl, songSingerImg, songSingerName, data.added_by || '', data.added_by_avatar || '')
   songCardEl.className = ''
   songCardEl.style.display = 'flex'
