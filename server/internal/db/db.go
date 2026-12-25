@@ -710,6 +710,14 @@ func (s *Store) ListSongs(f SongFilter) ([]model.Song, int, error) {
 	if f.Unassigned {
 		where = append(where, "artist_ids IN ('[]','null','')")
 	}
+	if f.ArtistID > 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(artist_ids) THEN artist_ids ELSE '[]' END) WHERE value = ?)")
+		args = append(args, f.ArtistID)
+	}
+	if f.Language != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(languages) THEN languages ELSE '[]' END) WHERE value = ?)")
+		args = append(args, f.Language)
+	}
 	clause := strings.Join(where, " AND ")
 	var total int
 	if err := s.QueryRow("SELECT COUNT(*) FROM songs WHERE "+clause, args...).Scan(&total); err != nil {
@@ -736,37 +744,6 @@ func (s *Store) ListSongs(f SongFilter) ([]model.Song, int, error) {
 		songs = append(songs, so)
 	}
 	rows.Close()
-	if f.ArtistID > 0 || f.Language != "" {
-		filtered := songs[:0]
-		for _, so := range songs {
-			if f.ArtistID > 0 {
-				found := false
-				for _, id := range so.ArtistIDs {
-					if id == f.ArtistID {
-						found = true
-						break
-					}
-				}
-				if !found {
-					continue
-				}
-			}
-			if f.Language != "" {
-				found := false
-				for _, l := range so.Languages {
-					if l == f.Language {
-						found = true
-						break
-					}
-				}
-				if !found {
-					continue
-				}
-			}
-			filtered = append(filtered, so)
-		}
-		songs = filtered
-	}
 	songs, err = s.expandArtists(songs)
 	if err != nil {
 		return nil, 0, err
