@@ -28,8 +28,6 @@ for tool in ffmpeg ffprobe node npm; do
 done
 
 # 所有运行时目录默认落在项目内，绝不写入系统只读目录
-export MEDIA_ROOT="${MEDIA_ROOT:-$ROOT/media}"
-export AD_DIR="${AD_DIR:-$ROOT/ads}"
 export DATA_DIR="${DATA_DIR:-$ROOT/data}"
 export PREPARE_DIR="${PREPARE_DIR:-$ROOT/.cache/prepare}"
 export ADDR="${ADDR:-:8080}"
@@ -39,7 +37,7 @@ export PREPARE_COUNT="${PREPARE_COUNT:-6}"
 export PREPARE_WORKERS="${PREPARE_WORKERS:-2}"
 export TZ="${TZ:-Asia/Shanghai}"
 
-mkdir -p "$MEDIA_ROOT" "$AD_DIR" "$DATA_DIR" "$PREPARE_DIR" "$ROOT/bin"
+mkdir -p "$DATA_DIR" "$PREPARE_DIR" "$ROOT/bin"
 
 build_web() {
   if [ ! -d "$ROOT/web/node_modules" ]; then
@@ -108,7 +106,7 @@ case "$MODE" in
     echo "  手机点歌: http://localhost:${PORT}/"
     echo "  后台管理: http://localhost:${PORT}/admin"
     echo "  电视大屏: http://localhost:${PORT}/tv"
-    echo "  数据目录: ${DATA_DIR}   只读曲库: ${MEDIA_ROOT}"
+    echo "  数据目录: ${DATA_DIR}"
     echo "  默认账号: ${ADMIN_USER} / ${ADMIN_PASSWORD}"
     echo ""
     exec "$ROOT/bin/homektv"

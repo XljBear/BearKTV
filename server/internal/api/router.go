@@ -228,7 +228,7 @@ func (s *Server) changePassword(c *gin.Context) {
 }
 
 func (s *Server) listArtists(c *gin.Context) {
-	list, err := s.store.ListArtists(c.Query("keyword"))
+	list, err := s.store.ListArtists(c.Query("keyword"), c.Query("gender"))
 	if err != nil {
 		fail(c, 500, err)
 		return
@@ -655,6 +655,7 @@ func (s *Server) listSongs(c *gin.Context) {
 		Unassigned: c.Query("unassigned") == "1" || c.Query("unassigned") == "true",
 		Language:   c.Query("language"),
 		MediaType:  c.Query("media_type"),
+		Sort:       c.Query("sort"),
 		Page:       page,
 		PageSize:   size,
 	})

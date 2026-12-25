@@ -19,12 +19,10 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/homektv ./cmd/serv
 # ---------- Stage 3: 运行镜像（只需单个 Go 二进制，无需外部网页文件） ----------
 FROM alpine:3.21
 RUN apk add --no-cache ffmpeg ca-certificates tzdata \
-    && mkdir -p /var/lib/homektv /media /ads /tmp/homektv-prepare
+    && mkdir -p /var/lib/homektv /tmp/homektv-prepare
 COPY --from=gobuild /out/homektv /usr/local/bin/homektv
 
-ENV MEDIA_ROOT=/media \
-    AD_DIR=/ads \
-    DATA_DIR=/var/lib/homektv \
+ENV DATA_DIR=/var/lib/homektv \
     PREPARE_DIR=/tmp/homektv-prepare \
     ADDR=:8080 \
     PREPARE_COUNT=3 \
@@ -33,5 +31,5 @@ ENV MEDIA_ROOT=/media \
     TZ=Asia/Shanghai
 
 EXPOSE 8080
-VOLUME ["/media", "/ads", "/var/lib/homektv"]
+VOLUME ["/var/lib/homektv"]
 CMD ["homektv"]

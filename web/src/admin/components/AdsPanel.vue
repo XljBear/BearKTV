@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { get, post, put, del } from '../../shared/api'
+import type { AdRoot } from '../../shared/types'
 
 interface Ad {
   id: number
@@ -17,6 +18,9 @@ interface Ad {
 
 const emit = defineEmits<{ (e: 'notify', msg: string): void }>()
 const ads = ref<Ad[]>([])
+const roots = ref<AdRoot[]>([])
+const newPath = ref('')
+const adding = ref(false)
 const scanning = ref(false)
 const lastScan = ref<any>(null)
 
@@ -32,11 +36,51 @@ async function load() {
   } catch (e: any) { emit('notify', e.message) }
 }
 
-async function scan() {
+async function loadRoots() {
+  try { roots.value = await get<AdRoot[]>('/api/admin/ad-roots') || [] }
+  catch (e: any) { emit('notify', e.message) }
+}
+
+async function addRoot() {
+  const path = newPath.value.trim()
+  if (!path) { emit('notify', '请输入目录绝对路径'); return }
+  adding.value = true
+  try {
+    await post('/api/admin/ad-roots', { path })
+    newPath.value = ''
+    emit('notify', '已添加广告目录，点击「扫描广告目录」导入视频')
+    loadRoots()
+  } catch (e: any) { emit('notify', e.message) } finally { adding.value = false }
+}
+
+async function toggleRoot(r: AdRoot) {
+  try { await put('/api/admin/ad-roots/' + r.id, { enabled: !r.enabled }); loadRoots() }
+  catch (e: any) { emit('notify', e.message) }
+}
+
+async function moveRoot(r: AdRoot, delta: number) {
+  const idx = roots.value.findIndex(x => x.id === r.id)
+  const target = idx + delta
+  if (target < 0 || target >= roots.value.length) return
+  const other = roots.value[target]
+  try {
+    await put('/api/admin/ad-roots/' + r.id, { sort_order: other.sort_order })
+    await put('/api/admin/ad-roots/' + other.id, { sort_order: r.sort_order })
+    loadRoots()
+  } catch (e: any) { emit('notify', e.message) }
+}
+
+async function removeRoot(r: AdRoot) {
+  if (!confirm('确认移除广告目录「' + r.path + '」？已导入的广告记录会保留，但无法再读取该目录下的视频。')) return
+  try { await del('/api/admin/ad-roots/' + r.id); emit('notify', '已移除目录'); loadRoots() }
+  catch (e: any) { emit('notify', e.message) }
+}
+
+async function scan(rootId?: number, rootPath?: string) {
   scanning.value = true
   try {
-    lastScan.value = await post('/api/admin/ads/scan')
-    emit('notify', '广告目录扫描完成：新增 ' + lastScan.value.added + ' 条')
+    lastScan.value = await post('/api/admin/ads/scan', rootId ? { root_id: rootId } : {})
+    emit('notify', (rootPath ? '已扫描：' + rootPath : '广告目录扫描完成') + '：新增 ' + lastScan.value.added + ' 条')
     load()
   } catch (e: any) { emit('notify', e.message) } finally { scanning.value = false }
 }
@@ -72,21 +116,57 @@ async function remove(a: Ad) {
   catch (e: any) { emit('notify', e.message) }
 }
 
-onMounted(load)
+onMounted(() => { load(); loadRoots() })
 </script>
 
 <template>
   <div>
     <div class="page-head">
       <h1>开屏广告</h1>
-      <button class="gold-btn" :disabled="scanning" @click="scan">{{ scanning ? '扫描中...' : '⤓ 扫描广告目录' }}</button>
+      <button class="gold-btn" :disabled="scanning" @click="scan()">{{ scanning ? '扫描中...' : '⤓ 扫描广告目录' }}</button>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <h3 style="margin-top:0">广告目录（支持多个）</h3>
+      <div class="hint" style="margin-bottom:12px">
+        自行添加存放开屏广告视频的目录后，点击「扫描广告目录」会遍历所有启用的目录；也可以点某个目录右侧的「扫描此目录」只扫描这一个目录（即使该目录当前为禁用状态）。目录按上下顺序优先，多个目录中的同一视频按 MD5 只保留一条。
+      </div>
+      <div style="display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+        <input v-model="newPath" placeholder="输入要添加的目录绝对路径，例如 /Users/xxx/广告"
+          style="flex:1;min-width:280px" @keyup.enter="addRoot" />
+        <button class="gold-btn" :disabled="adding" @click="addRoot">{{ adding ? '添加中...' : '＋ 添加目录' }}</button>
+      </div>
+      <table class="data">
+        <thead><tr><th>顺序</th><th>目录路径</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr v-for="(r, i) in roots" :key="r.id" :style="{ opacity: r.enabled ? 1 : 0.55 }">
+            <td style="white-space:nowrap">
+              <button class="ghost-btn" style="padding:3px 8px" :disabled="i === 0" @click="moveRoot(r, -1)">↑</button>
+              <button class="ghost-btn" style="padding:3px 8px" :disabled="i === roots.length - 1" @click="moveRoot(r, 1)">↓</button>
+            </td>
+            <td style="font-family:monospace;font-size:13px;word-break:break-all;color:#ffe0a0">{{ r.path }}</td>
+            <td>
+              <button class="check-chip" :class="{ on: r.enabled }" @click="toggleRoot(r)">
+                {{ r.enabled ? '● 已启用' : '○ 已禁用' }}
+              </button>
+            </td>
+            <td>
+              <div class="row-actions">
+                <button class="ghost-btn" style="padding:4px 10px;font-size:12px;color:var(--gold)"
+                  :disabled="scanning" @click="scan(r.id, r.path)">扫描此目录</button>
+                <button class="del" @click="removeRoot(r)">移除</button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="empty" v-if="!roots.length">尚未添加广告目录，请先输入绝对路径添加</div>
     </div>
 
     <div class="card" style="margin-bottom:16px">
       <div class="hint">
-        广告视频由独立外部只读目录提供。<br />
         大屏刚启动或点歌队列为空时，自动按下方顺序循环播放「已启用」的广告；有歌曲点播时立即切入 MV 播放，队列清空后自动恢复广告轮播。<br />
-        按 MD5 关联文件，广告文件改名或移动后重新扫描仍保留排序与启停设置。
+        按 MD5 关联文件，广告文件改名或移动到已添加的目录后重新扫描仍保留排序与启停设置。
       </div>
       <div class="stat-grid" v-if="lastScan">
         <div class="stat"><div class="num">{{ lastScan.scanned }}</div><div class="lbl">扫描视频</div></div>
@@ -125,7 +205,7 @@ onMounted(load)
           </tr>
         </tbody>
       </table>
-      <div class="empty" v-if="!ads.length">暂无广告，点击「扫描广告目录」导入广告视频</div>
+      <div class="empty" v-if="!ads.length">暂无广告，添加广告目录并点击「扫描广告目录」导入广告视频</div>
     </div>
   </div>
 </template>

@@ -9,19 +9,13 @@ services:
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ktv123456}
       JWT_SECRET: ${JWT_SECRET:-}
-      MEDIA_ROOT: /media
-      AD_DIR: /ads
       DATA_DIR: /var/lib/homektv
       PREPARE_DIR: /tmp/homektv-prepare
       PREPARE_COUNT: 3
       PREPARE_WORKERS: 2
       TZ: Asia/Shanghai
     volumes:
-      # MV 曲库外部目录只读挂载（不会修改源文件）
-      - ./media:/media:ro
-      # 开屏广告视频外部目录只读挂载
-      - ./ads:/ads:ro
-      # SQLite 数据库与上传的歌手照片（必须可写，勿与只读曲库共用）
+      # SQLite 数据库与上传的文件（必须可写）
       - ./data:/var/lib/homektv
       # ffmpeg 预处理的 HLS 临时缓存（必须可写）
       - /tmp/homektv-prepare:/tmp/homektv-prepare

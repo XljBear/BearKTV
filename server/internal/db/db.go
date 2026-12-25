@@ -487,9 +487,23 @@ func (s *Store) SetSetting(key, value string) error {
 
 // ---------- Artists ----------
 
-func (s *Store) ListArtists(keyword string) ([]model.Artist, error) {
-	rows, err := s.Query(`SELECT id,name,photo,gender,nationality,initial,created_at,updated_at
-		FROM artists WHERE name LIKE ? ORDER BY initial, name`, "%"+keyword+"%")
+func (s *Store) ListArtists(keyword string, gender ...string) ([]model.Artist, error) {
+	q := `SELECT id,name,photo,gender,nationality,initial,created_at,updated_at
+		FROM artists WHERE (name LIKE ? OR initial LIKE ?)`
+	args := []any{"%" + keyword + "%", "%" + strings.ToUpper(keyword) + "%"}
+	if len(gender) > 0 {
+		switch gender[0] {
+		case "male", "female":
+			q += " AND gender=?"
+			args = append(args, gender[0])
+		case "group":
+			q += " AND gender IN ('band','group')"
+		case "unknown":
+			q += " AND (gender='unknown' OR gender='')"
+		}
+	}
+	q += " ORDER BY initial, name"
+	rows, err := s.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -785,6 +799,7 @@ type SongFilter struct {
 	Unassigned bool
 	Language   string
 	MediaType  string
+	Sort       string // hot: 点播最多; new: 最近添加; 默认按首字母
 	Page       int
 	PageSize   int
 }
@@ -827,7 +842,14 @@ func (s *Store) ListSongs(f SongFilter) ([]model.Song, int, error) {
 	if f.PageSize < 1 || f.PageSize > 200 {
 		f.PageSize = 30
 	}
-	q := "SELECT " + songColumns + " FROM songs WHERE " + clause + " ORDER BY initial, title, id LIMIT ? OFFSET ?"
+	order := "initial, title, id"
+	switch f.Sort {
+	case "hot":
+		order = "play_count DESC, id ASC"
+	case "new":
+		order = "id DESC"
+	}
+	q := "SELECT " + songColumns + " FROM songs WHERE " + clause + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 	rows, err := s.Query(q, append(args, f.PageSize, (f.Page-1)*f.PageSize)...)
 	if err != nil {
 		return nil, 0, err
