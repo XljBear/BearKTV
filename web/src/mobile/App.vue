@@ -91,6 +91,10 @@ function isSelf(it: QueueItem): boolean {
   return !!profile.value && (it.added_by || '') === profile.value.name
 }
 
+function isHistorySelf(h: OrderHistoryEntry): boolean {
+  return !!profile.value && (h.added_by || '') === profile.value.name
+}
+
 const state = computed(() => snapshot.value.state)
 const queue = computed(() => snapshot.value.queue)
 const currentSong = computed(() => queue.value[0] ? queue.value[0].song : null)
@@ -434,11 +438,6 @@ async function removeItem(id: number) {
   catch (e: any) { notify(e.message) }
 }
 
-async function clearQueue() {
-  try { snapshot.value = await del<Snapshot>('/api/queue'); notify('已清空点歌列表') }
-  catch (e: any) { notify(e.message) }
-}
-
 async function triggerCustomButton(b: CustomButton) {
   if (customCooldownLeft(b.id) > 0) return
   try {
@@ -676,77 +675,93 @@ onUnmounted(() => {
       </template>
     </main>
 
-    <!-- 已点列表 -->
-    <main class="content" v-if="tab === 'queue'">
-      <div class="queue-tabs">
-        <button :class="{ active: queueView === 'current' }" @click="pickQueueView('current')">当前已点 ({{ queue.length }})</button>
-        <button :class="{ active: queueView === 'history' }" @click="pickQueueView('history')">历史已点 ({{ orderHistory.length }})</button>
-      </div>
-      <template v-if="queueView === 'current'">
-        <div class="queue-head">
-          <div class="section-title" style="margin:0"><b>已点歌曲</b><span>共 {{ queue.length }} 首</span></div>
-          <div class="queue-actions">
-            <button @click="clearQueue" style="color:var(--danger)">清空</button>
-          </div>
+    <!-- 已点列表：微信群聊界面 -->
+    <main class="content chat-room" v-if="tab === 'queue'">
+      <div class="wx-bar">
+        <button class="wx-back" @click="switchTab('order')">‹ 点歌</button>
+        <div class="wx-bar-title">
+          <b>{{ queueView === 'current' ? '包厢点歌群' : '历史记录' }}</b>
+          <span>({{ queueView === 'current' ? queue.length : orderHistory.length }})</span>
         </div>
-        <div class="chat-list" v-if="queue.length">
-          <div class="chat-msg" v-for="(it, i) in queue" :key="it.id" :class="{ self: isSelf(it) }">
-            <img class="chat-avatar" :src="avatarUrl(it.added_by_avatar)" :alt="singerOf(it)" />
-            <div class="chat-col">
-              <div class="chat-nick">{{ singerOf(it) }}</div>
-              <div class="chat-bubble" :class="{ playing: i === 0 && it.prepared, preparing: !it.prepared }">
-                <div class="chat-song-title">{{ it.song ? it.song.title : '歌曲 #' + it.song_id }}</div>
-                <div class="chat-song-sub">{{ it.song ? artistNames(it.song) : '' }}</div>
-                <div class="chat-voice" :class="{ active: i === 0 && it.prepared }">
-                  <span class="cv-ico">
-                    <svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"/></svg>
-                  </span>
-                  <span class="cv-track">
-                    <span class="cv-fill" :style="{ width: (i === 0 && it.prepared ? progressPercent : 0) + '%' }"></span>
-                  </span>
-                  <span class="cv-time">{{ i === 0 && it.prepared ? formatDuration(state.progress) : formatDuration(it.song ? it.song.duration : 0) }}</span>
-                </div>
-                <div class="chat-foot">
-                  <span class="chat-tag" v-if="!it.prepared">准备中</span>
-                  <span class="chat-tag live" v-else-if="i === 0">♪ 演唱中</span>
-                  <span class="chat-tag" v-else>待唱 {{ pad2(i) }}</span>
-                  <div class="chat-btns">
-                    <button v-if="i === 0" :disabled="!canSkip" :class="{ disabled: !canSkip }" @click="control('skip')">切歌</button>
-                    <button v-else @click="playNextItem(it.id)">插队</button>
-                    <button class="danger" @click="removeItem(it.id)">删除</button>
+        <span class="wx-bar-spacer"></span>
+      </div>
+      <div class="wx-switch">
+        <button :class="{ active: queueView === 'current' }" @click="pickQueueView('current')">群聊 ({{ queue.length }})</button>
+        <button :class="{ active: queueView === 'history' }" @click="pickQueueView('history')">历史记录 ({{ orderHistory.length }})</button>
+      </div>
+      <div class="wx-chat">
+        <div class="wx-system">{{ queueView === 'current' ? '♪ 包厢点歌群 · 点歌消息实时同步' : '以下是本次开机的历史点歌记录' }}</div>
+        <template v-if="queueView === 'current'">
+          <div class="chat-list" v-if="queue.length">
+            <div class="chat-msg" v-for="(it, i) in queue" :key="it.id" :class="{ self: isSelf(it) }">
+              <img class="chat-avatar" :src="avatarUrl(it.added_by_avatar)" :alt="singerOf(it)" />
+              <div class="chat-col">
+                <div class="chat-nick">{{ singerOf(it) }}</div>
+                <div class="chat-bubble" :class="{ playing: i === 0 && it.prepared, preparing: !it.prepared }">
+                  <div class="chat-song-title">{{ it.song ? it.song.title : '歌曲 #' + it.song_id }}</div>
+                  <div class="chat-song-sub">{{ it.song ? artistNames(it.song) : '' }}</div>
+                  <div class="chat-voice" :class="{ active: i === 0 && it.prepared }">
+                    <span class="cv-ico">
+                      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"/></svg>
+                    </span>
+                    <span class="cv-track">
+                      <span class="cv-fill" :style="{ width: (i === 0 && it.prepared ? progressPercent : 0) + '%' }"></span>
+                    </span>
+                    <span class="cv-time">{{ i === 0 && it.prepared ? formatDuration(state.progress) : formatDuration(it.song ? it.song.duration : 0) }}</span>
+                  </div>
+                  <div class="chat-foot">
+                    <span class="chat-tag" v-if="!it.prepared">准备中</span>
+                    <span class="chat-tag live" v-else-if="i === 0">♪ 演唱中</span>
+                    <span class="chat-tag" v-else>待唱 {{ pad2(i) }}</span>
+                    <div class="chat-btns">
+                      <button v-if="i === 0" :disabled="!canSkip" :class="{ disabled: !canSkip }" @click="control('skip')">切歌</button>
+                      <button v-else @click="playNextItem(it.id)">插队</button>
+                      <button class="danger" @click="removeItem(it.id)">删除</button>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-        <div class="empty" v-else>还没有点歌，快去挑选吧</div>
-      </template>
-      <template v-else>
-        <div class="queue-head">
-          <div class="section-title" style="margin:0"><b>历史已点</b><span>共 {{ orderHistory.length }} 首</span></div>
-        </div>
-        <div class="song-list" v-if="orderHistory.length">
-          <div class="song-row" v-for="(h, i) in orderHistory" :key="h.song_id">
-            <div class="song-no" :class="{ top: i < 3 }">{{ pad2(i + 1) }}</div>
-            <div class="song-main">
-              <div class="song-title">{{ h.title || ('歌曲 #' + h.song_id) }}</div>
-              <div class="song-meta">
-                <span>{{ h.artists || '未知歌手' }}</span>
-                <span class="singer-chip"><img :src="avatarUrl(h.added_by_avatar)" alt="" />{{ h.added_by || '手机点歌' }}</span>
-                <span v-if="h.count > 1">点过 {{ h.count }} 次</span>
-                <span>{{ h.ordered_at }}</span>
+          <div class="empty" v-else>还没有点歌，快去挑选吧</div>
+        </template>
+        <template v-else>
+          <div class="chat-list" v-if="orderHistory.length">
+            <div class="chat-msg" v-for="h in orderHistory" :key="h.song_id" :class="{ self: isHistorySelf(h) }">
+              <img class="chat-avatar" :src="avatarUrl(h.added_by_avatar)" :alt="h.added_by || '手机点歌'" />
+              <div class="chat-col">
+                <div class="chat-nick">{{ h.added_by || '手机点歌' }}</div>
+                <div class="chat-bubble">
+                  <div class="chat-song-title">{{ h.title || ('歌曲 #' + h.song_id) }}</div>
+                  <div class="chat-song-sub">{{ h.artists || '未知歌手' }}</div>
+                  <div class="chat-voice history">
+                    <span class="cv-ico">
+                      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"/></svg>
+                    </span>
+                    <span class="cv-track"><span class="cv-fill" style="width:100%"></span></span>
+                    <span class="cv-time">已唱</span>
+                  </div>
+                  <div class="chat-foot">
+                    <span class="chat-tag">{{ h.ordered_at }}</span>
+                    <span class="chat-tag" v-if="h.count > 1">点过 {{ h.count }} 次</span>
+                    <div class="chat-btns">
+                      <button :disabled="isQueued(h.song_id)" :class="{ ordered: isQueued(h.song_id) }" @click="reorderHistory(h)">
+                        {{ isQueued(h.song_id) ? '已点' : '再点' }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
-            <div class="song-actions">
-              <button class="order-btn" :disabled="isQueued(h.song_id)" :class="{ ordered: isQueued(h.song_id) }" @click="reorderHistory(h)">
-                {{ isQueued(h.song_id) ? '已点' : '再点' }}
-              </button>
-            </div>
           </div>
-        </div>
-        <div class="empty" v-else>还没有历史点歌记录</div>
-      </template>
+          <div class="empty" v-else>还没有历史点歌记录</div>
+        </template>
+      </div>
+      <div class="wx-input-bar">
+        <button class="wx-plus" @click="switchTab('order')" title="去点歌">＋</button>
+        <button class="wx-input" @click="switchTab('order')">点歌请到点歌台…</button>
+        <button class="wx-send" @click="switchTab('order')">点歌</button>
+      </div>
     </main>
 
     <!-- 互动按钮列表 -->
