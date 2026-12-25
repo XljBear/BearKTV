@@ -771,7 +771,7 @@ onUnmounted(() => {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
           返回
         </button>
-        <b>互动玩法</b><span>点击上屏</span>
+        <b>互动指令</b><span>点击上屏</span>
       </div>
       <div class="fx-grid list" v-if="interactions.length">
         <button v-for="a in interactions" :key="a.id" class="fx-btn"
@@ -786,14 +786,14 @@ onUnmounted(() => {
       <div class="empty" v-else>暂无互动按钮，可在后台「互动管理」中添加</div>
     </main>
 
-    <!-- 特控按钮列表 -->
+    <!-- 现场控制按钮列表 -->
     <main class="content" v-if="tab === 'special'">
       <div class="subpage-head">
         <button class="subpage-back" @click="switchTab('remote')">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
           返回
         </button>
-        <b>特控</b><span>点击执行控制指令</span>
+        <b>现场控制</b><span>点击执行控制指令</span>
       </div>
       <div class="fx-grid list" v-if="customButtons.length">
         <button v-for="b in customButtons" :key="b.id" class="fx-btn special"
@@ -805,7 +805,7 @@ onUnmounted(() => {
           <span class="fx-snd" v-else-if="b.cooldown">⏱</span>
         </button>
       </div>
-      <div class="empty" v-else>暂无特控按钮，可在后台「特控按钮」中添加</div>
+      <div class="empty" v-else>暂无现场控制按钮，可在后台「现场控制」中添加</div>
     </main>
 
     <!-- 包厢控制 -->
@@ -881,16 +881,18 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div class="room-shortcuts" v-if="interactions.length || customButtons.length">
-        <button v-if="interactions.length" class="room-shortcut fx" @click="switchTab('interaction')">
-          <span class="rs-ico">✦</span>
-          <span class="rs-body"><b>互动玩法</b><small>{{ interactions.length }} 个特效 · 点击上屏</small></span>
-          <span class="rs-arrow">›</span>
+      <div class="room-extras" v-if="interactions.length || customButtons.length">
+        <button v-if="interactions.length" class="room-extra" @click="switchTab('interaction')">
+          <span class="re-ico">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2l1.9 6.1L20 10l-6.1 1.9L12 18l-1.9-6.1L4 10l6.1-1.9L12 2zm6.5 12.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"/></svg>
+          </span>
+          <span class="re-text">互动指令</span>
         </button>
-        <button v-if="customButtons.length" class="room-shortcut custom" @click="switchTab('special')">
-          <span class="rs-ico">⚡</span>
-          <span class="rs-body"><b>特控指令</b><small>{{ customButtons.length }} 个按钮 · 一键触发</small></span>
-          <span class="rs-arrow">›</span>
+        <button v-if="customButtons.length" class="room-extra special" @click="switchTab('special')">
+          <span class="re-ico">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg>
+          </span>
+          <span class="re-text">现场控制</span>
         </button>
       </div>
     </main>
