@@ -110,7 +110,7 @@ async function save() {
     if (editing.value) await put('/api/admin/custom-buttons/' + editing.value, body)
     else await post('/api/admin/custom-buttons', body)
     showForm.value = false
-    emit('notify', editing.value ? '已保存特控按钮' : '已创建特控按钮')
+    emit('notify', editing.value ? '已保存现场控制' : '已创建现场控制')
     load()
   } catch (e: any) { emit('notify', e.message) } finally { saving.value = false }
 }
@@ -140,7 +140,7 @@ async function testItem(b: CustomButton) {
 }
 
 async function remove(b: CustomButton) {
-  if (!confirm('确认删除特控按钮「' + b.name + '」？')) return
+  if (!confirm('确认删除现场控制「' + b.name + '」？')) return
   try { await del('/api/admin/custom-buttons/' + b.id); emit('notify', '已删除'); load() }
   catch (e: any) { emit('notify', e.message) }
 }
@@ -151,13 +151,13 @@ onMounted(load)
 <template>
   <div>
     <div class="page-head">
-      <h1>特控按钮</h1>
-      <button class="gold-btn" @click="openCreate">＋ 新建特控按钮</button>
+      <h1>现场控制</h1>
+      <button class="gold-btn" @click="openCreate">＋ 新建现场控制</button>
     </div>
 
     <div class="card" style="margin-bottom:16px">
       <div class="hint" v-pre>
-        启用的按钮会显示在手机「包厢控制 → 特控」列表中。点击后由服务端代为请求配置的 API 地址（避免浏览器跨域）；可设置冷却秒数，0 表示不限制。<br />
+        启用的按钮会显示在手机「包厢控制 → 现场控制」列表中。点击后由服务端代为请求配置的 API 地址（避免浏览器跨域）；可设置冷却秒数，0 表示不限制。<br />
         支持在 <b>API 地址</b> 与 <b>POST 请求体模板</b> 中使用 <code>{{变量名}}</code> 引用系统实时数据，例如
         <code>http://192.168.1.50:8080/hit?song={{song_title}}&amp;user={{operator_name}}</code>；
         POST 留空时仍会附带默认 JSON（含 <code>event</code>、<code>button_id</code>、<code>name</code>、<code>operator</code>、<code>song</code>、<code>context</code> 全量变量）。<br />
@@ -201,13 +201,13 @@ onMounted(load)
           </tr>
         </tbody>
       </table>
-      <div class="empty" v-if="!items.length">暂无特控按钮，点击右上角新建</div>
+      <div class="empty" v-if="!items.length">暂无现场控制，点击右上角新建</div>
     </div>
 
     <div class="modal-mask" v-if="showForm" @click.self="showForm = false">
       <div class="modal" style="max-width:640px">
         <div class="modal-head">
-          <h2>{{ editing ? '编辑特控按钮' : '新建特控按钮' }}</h2>
+          <h2>{{ editing ? '编辑现场控制' : '新建现场控制' }}</h2>
           <button class="ghost-btn" @click="showForm = false">✕</button>
         </div>
         <div class="modal-body">
