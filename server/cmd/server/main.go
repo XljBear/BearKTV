@@ -33,10 +33,10 @@ func main() {
 	}
 	defer store.Close()
 
-	// 读取后台配置的 ffmpeg 可执行文件位置（为空则使用环境变量或 PATH）
+	// 读取后台配置的 ffmpeg 程序目录（为空则使用环境变量或 PATH）
 	if saved := store.GetSetting("ffmpeg_path"); saved != "" {
-		if _, err := cfg.SetFFmpegPath(saved); err != nil {
-			fmt.Fprintf(os.Stderr, "警告: 已保存的 ffmpeg 路径不可用（%s），改用默认 ffmpeg: %v\n", saved, err)
+		if _, err := cfg.SetFFmpegDir(saved); err != nil {
+			fmt.Fprintf(os.Stderr, "警告: 已保存的 ffmpeg 目录不可用（%s），改用默认 ffmpeg: %v\n", saved, err)
 		}
 	}
 
@@ -78,8 +78,8 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
-		fmt.Printf("HomeKTV server listening on %s (media=%s, data=%s, prepare=%s)\n",
-			cfg.Addr, cfg.MediaRoot, cfg.DataDir, cfg.PrepareDir)
+		fmt.Printf("HomeKTV server listening on %s (data=%s, prepare=%s)\n",
+			cfg.Addr, cfg.DataDir, cfg.PrepareDir)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

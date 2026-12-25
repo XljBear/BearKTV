@@ -63,7 +63,7 @@ async function changePassword() {
 <template>
   <div>
     <div class="page-head"><h1>系统设置</h1></div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px">
+    <div style="display:flex;flex-direction:column;gap:16px;max-width:960px">
       <div class="card">
         <h3 style="margin-top:0">修改登录密码</h3>
         <div class="field" style="margin-bottom:12px"><label>原密码</label><input v-model="oldPassword" type="password" /></div>
@@ -86,20 +86,21 @@ async function changePassword() {
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0">ffmpeg 程序位置</h3>
+        <h3 style="margin-top:0">ffmpeg 程序目录</h3>
         <div class="field" style="margin-bottom:12px">
-          <label>ffmpeg 可执行文件路径（留空使用默认 PATH）</label>
+          <label>ffmpeg 程序所在目录（留空使用默认 PATH）</label>
           <div style="display:flex;gap:8px">
-            <input v-model="ffmpegPath" placeholder="例如 /usr/local/bin/ffmpeg 或 C:\ffmpeg\bin\ffmpeg.exe" />
+            <input v-model="ffmpegPath" placeholder="例如 /usr/local/bin 或 C:\ffmpeg\bin" style="flex:1;min-width:0" />
             <button class="gold-btn" :disabled="ffmpegSave" @click="saveFFmpegPath">
               {{ ffmpegSave ? '校验中...' : '保存' }}
             </button>
           </div>
         </div>
         <div class="hint" style="line-height:1.7">
+          自动在该目录下查找 <code>ffmpeg</code> 与 <code>ffprobe</code>（含 <code>.exe</code>），两个程序必须都在同一目录。<br />
           当前生效：ffmpeg <code>{{ ffmpegBin || 'ffmpeg' }}</code><br />
           ffprobe <code>{{ ffprobeBin || 'ffprobe' }}</code><br />
-          保存时会实际执行校验，路径无效会提示失败；同目录下的 ffprobe 会一并使用。留空保存恢复默认，保存后无需重启。
+          保存时会实际执行两个程序校验，配置目录后 ffprobe 只使用该目录内的程序；留空保存恢复默认，保存后无需重启。
         </div>
       </div>
     </div>

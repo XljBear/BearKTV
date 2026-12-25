@@ -35,7 +35,7 @@ type AudioTrack struct {
 // AudioSource 纯音频歌曲对应的独立原唱/伴奏文件，以 MD5 关联
 type AudioSource struct {
 	MD5   string `json:"md5"`
-	Path  string `json:"path"` // 相对 MEDIA_ROOT
+	Path  string `json:"path"` // 相对曲库根目录（<rootID>/...）
 	Label string `json:"label"`
 	Role  string `json:"role"` // original | accompaniment
 }
@@ -103,7 +103,7 @@ type Interaction struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
-// MediaRoot 曲库扫描根目录（支持多个只读目录）
+// MediaRoot 曲库扫描根目录（支持多个目录）
 type MediaRoot struct {
 	ID        int64  `json:"id"`
 	Path      string `json:"path"`
@@ -112,6 +112,9 @@ type MediaRoot struct {
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
 }
+
+// AdRoot 开屏广告扫描目录（支持多个目录，与曲库目录分开管理）
+type AdRoot = MediaRoot
 
 // BgVideo 纯音频歌曲循环播放的背景视频素材
 type BgVideo struct {

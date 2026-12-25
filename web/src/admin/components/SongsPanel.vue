@@ -427,13 +427,13 @@ onMounted(refresh)
     <div class="modal-mask" v-if="manualPicker.open" @click.self="manualPicker.open = false">
       <div class="modal" style="max-width:600px">
         <div class="modal-head">
-          <h2>选择媒体文件 · {{ manualPicker.dir ? '/' + manualPicker.dir : '扫描目录' }}</h2>
+          <h2>选择媒体文件 · {{ manualPicker.dir ? '/' + manualPicker.dir : '曲库目录' }}</h2>
           <button @click="manualPicker.open = false">✕</button>
         </div>
         <div class="modal-body">
           <div class="toolbar" style="margin:0">
             <button class="ghost-btn" @click="manualPicker.dir = manualPicker.dir.replace(/\/[^/]*$/, ''); loadFiles()">↑ 上级目录</button>
-            <span class="hint">只读曲库目录，选中后按 MD5 入库</span>
+            <span class="hint">选中后按 MD5 入库，源文件不会被修改</span>
           </div>
           <div class="file-browser">
             <div class="fb-row" v-for="f in manualPicker.files" :key="f.path">

@@ -140,6 +140,8 @@ export interface MediaRoot {
   updated_at: string
 }
 
+export type AdRoot = MediaRoot
+
 export interface ScanStatus {
   root_id?: number
   root_path?: string

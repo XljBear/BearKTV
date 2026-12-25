@@ -97,6 +97,14 @@ CREATE TABLE IF NOT EXISTS media_roots (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ad_roots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL UNIQUE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS songs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   md5 TEXT NOT NULL UNIQUE,
@@ -276,10 +284,72 @@ CREATE TABLE IF NOT EXISTS custom_buttons (
 			return err
 		}
 	}
-	if err := s.normalizeTickerOrder(); err != nil {
+	if err := s.migrateLegacyAdRoots(); err != nil {
 		return err
 	}
-	return s.ensureDefaultMediaRoot()
+	return s.normalizeTickerOrder()
+}
+
+// migrateLegacyAdRoots 旧版广告依赖固定 AD_DIR 且 file_path 为相对该目录的路径；
+// 改为后台自定义目录后，将旧目录登记为一个广告目录，并给已有广告补上 "<rootID>/" 前缀，
+// 使历史广告在不再配置 AD_DIR 的情况下仍可正常播放。
+func (s *Store) migrateLegacyAdRoots() error {
+	var count int
+	if err := s.QueryRow("SELECT COUNT(*) FROM ad_roots").Scan(&count); err != nil || count > 0 {
+		return err
+	}
+	rows, err := s.Query("SELECT id,file_path FROM ads")
+	if err != nil {
+		return err
+	}
+	type legacyAd struct {
+		id   int64
+		path string
+	}
+	var list []legacyAd
+	for rows.Next() {
+		var a legacyAd
+		if err := rows.Scan(&a.id, &a.path); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(list) == 0 {
+		return err
+	}
+	legacyDir := strings.TrimSpace(os.Getenv("AD_DIR"))
+	if legacyDir == "" {
+		if config.InContainer() {
+			legacyDir = "/ads"
+		} else {
+			legacyDir = "./ads"
+		}
+	}
+	abs, err := filepath.Abs(legacyDir)
+	if err != nil {
+		return err
+	}
+	root := model.AdRoot{Path: abs, Enabled: true}
+	if err := s.SaveAdRoot(&root); err != nil {
+		return err
+	}
+	prefix := strconv.FormatInt(root.ID, 10) + "/"
+	tx, err := s.Begin()
+	if err != nil {
+		return err
+	}
+	for _, a := range list {
+		if strings.HasPrefix(a.path, prefix) {
+			continue
+		}
+		if _, err := tx.Exec("UPDATE ads SET file_path=? WHERE id=?", prefix+strings.TrimPrefix(a.path, "/"), a.id); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // normalizeTickerOrder 旧数据排序值重复（例如全部为 0）时，按原顺序重新编号为 1..n
@@ -309,24 +379,6 @@ func (s *Store) normalizeTickerOrder() error {
 		return err
 	}
 	return s.ReorderTickerAds(ids)
-}
-
-// ensureDefaultMediaRoot 首次启动时把 MEDIA_ROOT 注册为默认扫描目录，兼容旧配置
-func (s *Store) ensureDefaultMediaRoot() error {
-	var count int
-	if err := s.QueryRow("SELECT COUNT(*) FROM media_roots").Scan(&count); err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
-	root, err := filepath.Abs(s.cfg.MediaRoot)
-	if err != nil {
-		return err
-	}
-	now := model.Now()
-	_, err = s.Exec(`INSERT INTO media_roots(path,enabled,sort_order,created_at,updated_at) VALUES(?,1,0,?,?)`, root, now, now)
-	return err
 }
 
 func (s *Store) cleanupOrphanArtists() error {
@@ -1164,13 +1216,26 @@ func (s *Store) DeleteAd(id int64) error {
 	return err
 }
 
-// AdAbsPath 将相对路径解析为广告目录内的绝对路径
+// AdAbsPath 将 "<adRootID>/<相对路径>" 解析为广告目录内的绝对路径，阻止越界访问
 func (s *Store) AdAbsPath(rel string) (string, error) {
-	root, err := filepath.Abs(s.cfg.AdDir)
+	rootStr := ""
+	sub := rel
+	if i := strings.IndexByte(rel, '/'); i > 0 {
+		if id, err := strconv.ParseInt(rel[:i], 10, 64); err == nil && id > 0 {
+			if r, err := s.GetAdRoot(id); err == nil {
+				rootStr = r.Path
+				sub = rel[i+1:]
+			}
+		}
+	}
+	if rootStr == "" {
+		return "", fmt.Errorf("请先到后台「开屏广告」添加广告目录")
+	}
+	root, err := filepath.Abs(rootStr)
 	if err != nil {
 		return "", err
 	}
-	clean := filepath.Clean("/" + filepath.ToSlash(rel))
+	clean := filepath.Clean("/" + filepath.ToSlash(sub))
 	abs := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(clean, "/")))
 	if abs != root && !strings.HasPrefix(abs, root+string(filepath.Separator)) {
 		return "", fmt.Errorf("invalid ad path")
@@ -1179,10 +1244,10 @@ func (s *Store) AdAbsPath(rel string) (string, error) {
 }
 
 // SongAbsPath 将相对路径解析为绝对文件路径，阻止越界访问
-// SongAbsPath 解析曲库相对路径：支持 "<rootID>/<相对路径>" 前缀定位到任意扫描根目录，
-// 无前缀的旧数据仍回退到默认 MEDIA_ROOT；单独传入 "<rootID>" 返回该根目录本身。
+// SongAbsPath 解析曲库相对路径：必须带 "<rootID>/<相对路径>" 前缀定位到后台配置的曲库目录；
+// 单独传入 "<rootID>" 返回该根目录本身。
 func (s *Store) SongAbsPath(rel string) (string, error) {
-	rootStr := s.cfg.MediaRoot
+	rootStr := ""
 	sub := rel
 	if i := strings.IndexByte(rel, '/'); i > 0 {
 		if id, err := strconv.ParseInt(rel[:i], 10, 64); err == nil && id > 0 {
@@ -1195,6 +1260,9 @@ func (s *Store) SongAbsPath(rel string) (string, error) {
 		if r, err := s.GetMediaRoot(id); err == nil {
 			return filepath.Abs(r.Path)
 		}
+	}
+	if rootStr == "" {
+		return "", fmt.Errorf("请先到后台「目录扫描」添加曲库目录")
 	}
 	root, err := filepath.Abs(rootStr)
 	if err != nil {
@@ -1521,11 +1589,15 @@ func (s *Store) DeleteBgVideo(id int64) error {
 	return err
 }
 
-// ---------- MediaRoots ----------
+// ---------- MediaRoots & AdRoots ----------
 
-const mediaRootColumns = "id,path,enabled,sort_order,created_at,updated_at"
+const (
+	rootColumns  = "id,path,enabled,sort_order,created_at,updated_at"
+	mediaRootTbl = "media_roots"
+	adRootTbl    = "ad_roots"
+)
 
-func scanMediaRoot(scanner interface{ Scan(...any) error }) (model.MediaRoot, error) {
+func scanRoot(scanner interface{ Scan(...any) error }) (model.MediaRoot, error) {
 	var r model.MediaRoot
 	var en int
 	err := scanner.Scan(&r.ID, &r.Path, &en, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt)
@@ -1533,8 +1605,8 @@ func scanMediaRoot(scanner interface{ Scan(...any) error }) (model.MediaRoot, er
 	return r, err
 }
 
-func (s *Store) ListMediaRoots(onlyEnabled bool) ([]model.MediaRoot, error) {
-	q := "SELECT " + mediaRootColumns + " FROM media_roots"
+func (s *Store) listRoots(tbl string, onlyEnabled bool) ([]model.MediaRoot, error) {
+	q := "SELECT " + rootColumns + " FROM " + tbl
 	if onlyEnabled {
 		q += " WHERE enabled=1"
 	}
@@ -1546,7 +1618,7 @@ func (s *Store) ListMediaRoots(onlyEnabled bool) ([]model.MediaRoot, error) {
 	defer rows.Close()
 	out := []model.MediaRoot{}
 	for rows.Next() {
-		r, err := scanMediaRoot(rows)
+		r, err := scanRoot(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -1555,15 +1627,15 @@ func (s *Store) ListMediaRoots(onlyEnabled bool) ([]model.MediaRoot, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) GetMediaRoot(id int64) (model.MediaRoot, error) {
-	r, err := scanMediaRoot(s.QueryRow("SELECT "+mediaRootColumns+" FROM media_roots WHERE id=?", id))
+func (s *Store) getRoot(tbl string, id int64) (model.MediaRoot, error) {
+	r, err := scanRoot(s.QueryRow("SELECT "+rootColumns+" FROM "+tbl+" WHERE id=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
 	return r, err
 }
 
-func (s *Store) SaveMediaRoot(r *model.MediaRoot) error {
+func (s *Store) saveRoot(tbl string, r *model.MediaRoot) error {
 	now := model.Now()
 	en := 0
 	if r.Enabled {
@@ -1571,7 +1643,7 @@ func (s *Store) SaveMediaRoot(r *model.MediaRoot) error {
 	}
 	if r.ID == 0 {
 		r.CreatedAt, r.UpdatedAt = now, now
-		res, err := s.Exec(`INSERT INTO media_roots(path,enabled,sort_order,created_at,updated_at) VALUES(?,?,?,?,?)`,
+		res, err := s.Exec(`INSERT INTO `+tbl+`(path,enabled,sort_order,created_at,updated_at) VALUES(?,?,?,?,?)`,
 			r.Path, en, r.SortOrder, now, now)
 		if err != nil {
 			return err
@@ -1580,14 +1652,46 @@ func (s *Store) SaveMediaRoot(r *model.MediaRoot) error {
 		return nil
 	}
 	r.UpdatedAt = now
-	_, err := s.Exec(`UPDATE media_roots SET path=?,enabled=?,sort_order=?,updated_at=? WHERE id=?`,
+	_, err := s.Exec(`UPDATE `+tbl+` SET path=?,enabled=?,sort_order=?,updated_at=? WHERE id=?`,
 		r.Path, en, r.SortOrder, now, r.ID)
 	return err
 }
 
-func (s *Store) DeleteMediaRoot(id int64) error {
-	_, err := s.Exec("DELETE FROM media_roots WHERE id=?", id)
+func (s *Store) deleteRoot(tbl string, id int64) error {
+	_, err := s.Exec("DELETE FROM "+tbl+" WHERE id=?", id)
 	return err
+}
+
+func (s *Store) ListMediaRoots(onlyEnabled bool) ([]model.MediaRoot, error) {
+	return s.listRoots(mediaRootTbl, onlyEnabled)
+}
+
+func (s *Store) GetMediaRoot(id int64) (model.MediaRoot, error) {
+	return s.getRoot(mediaRootTbl, id)
+}
+
+func (s *Store) SaveMediaRoot(r *model.MediaRoot) error {
+	return s.saveRoot(mediaRootTbl, r)
+}
+
+func (s *Store) DeleteMediaRoot(id int64) error {
+	return s.deleteRoot(mediaRootTbl, id)
+}
+
+func (s *Store) ListAdRoots(onlyEnabled bool) ([]model.AdRoot, error) {
+	return s.listRoots(adRootTbl, onlyEnabled)
+}
+
+func (s *Store) GetAdRoot(id int64) (model.AdRoot, error) {
+	return s.getRoot(adRootTbl, id)
+}
+
+func (s *Store) SaveAdRoot(r *model.AdRoot) error {
+	return s.saveRoot(adRootTbl, r)
+}
+
+func (s *Store) DeleteAdRoot(id int64) error {
+	return s.deleteRoot(adRootTbl, id)
 }
 
 // ResolveBgVideoForSong 纯音频歌曲的背景视频：指定素材优先，未指定则按歌曲 ID 在启用素材中稳定分配

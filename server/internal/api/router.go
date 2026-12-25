@@ -126,6 +126,10 @@ func (s *Server) Router() *gin.Engine {
 			admin.DELETE("/songs/batch", s.batchDeleteSongs)
 			admin.PUT("/songs/:id", s.updateSong)
 			admin.DELETE("/songs/:id", s.deleteSong)
+			admin.GET("/ad-roots", s.listAdRoots)
+			admin.POST("/ad-roots", s.createAdRoot)
+			admin.PUT("/ad-roots/:id", s.updateAdRoot)
+			admin.DELETE("/ad-roots/:id", s.deleteAdRoot)
 			admin.GET("/ads", s.listAds)
 			admin.POST("/ads/scan", s.scanAds)
 			admin.PUT("/ads/:id", s.updateAd)
@@ -564,7 +568,7 @@ func (s *Server) updateAdminSettings(c *gin.Context) {
 		}
 	}
 	if req.FFmpegPath != nil {
-		resolved, err := s.cfg.SetFFmpegPath(*req.FFmpegPath)
+		resolved, err := s.cfg.SetFFmpegDir(*req.FFmpegPath)
 		if err != nil {
 			fail(c, 400, err)
 			return
@@ -939,10 +943,8 @@ func (s *Server) meta(c *gin.Context) {
 		"genders":               []string{"male", "female", "band", "group", "unknown"},
 		"song_count":            total,
 		"unassigned_song_count": unassigned,
-		"media_root":            s.cfg.MediaRoot,
 		"prepare_count":         s.ctrl.PrepareCount(),
 		"tv_online":             s.hub.Count("tv") > 0,
-		"ad_dir":                s.cfg.AdDir,
 	})
 }
 
@@ -1158,7 +1160,11 @@ func (s *Server) listAds(c *gin.Context) {
 }
 
 func (s *Server) scanAds(c *gin.Context) {
-	res, err := s.ctrl.AdScanner().Scan()
+	var req struct {
+		RootID int64 `json:"root_id"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	res, err := s.ctrl.AdScanner().Scan(req.RootID)
 	if err != nil {
 		fail(c, 500, err)
 		return
@@ -2006,10 +2012,35 @@ func (s *Server) testCustomButton(c *gin.Context) {
 	ok(c, gin.H{"tested": true, "button": b.Name})
 }
 
-// ---------- 多曲库扫描目录 ----------
+// ---------- 多曲库 / 开屏广告扫描目录 ----------
 
-func (s *Server) listMediaRoots(c *gin.Context) {
-	list, err := s.store.ListMediaRoots(false)
+type rootOps struct {
+	list   func(bool) ([]model.MediaRoot, error)
+	get    func(int64) (model.MediaRoot, error)
+	save   func(*model.MediaRoot) error
+	delete func(int64) error
+}
+
+func (s *Server) mediaRootOps() rootOps {
+	return rootOps{
+		list:   s.store.ListMediaRoots,
+		get:    s.store.GetMediaRoot,
+		save:   s.store.SaveMediaRoot,
+		delete: s.store.DeleteMediaRoot,
+	}
+}
+
+func (s *Server) adRootOps() rootOps {
+	return rootOps{
+		list:   s.store.ListAdRoots,
+		get:    s.store.GetAdRoot,
+		save:   s.store.SaveAdRoot,
+		delete: s.store.DeleteAdRoot,
+	}
+}
+
+func (s *Server) listRoots(c *gin.Context, ops rootOps) {
+	list, err := ops.list(false)
 	if err != nil {
 		fail(c, 500, err)
 		return
@@ -2017,7 +2048,7 @@ func (s *Server) listMediaRoots(c *gin.Context) {
 	ok(c, list)
 }
 
-func (s *Server) createMediaRoot(c *gin.Context) {
+func (s *Server) createRoot(c *gin.Context, ops rootOps) {
 	var req struct {
 		Path string `json:"path"`
 	}
@@ -2040,7 +2071,7 @@ func (s *Server) createMediaRoot(c *gin.Context) {
 		fail(c, 400, errors.New("目录不存在或不可访问"))
 		return
 	}
-	list, _ := s.store.ListMediaRoots(false)
+	list, _ := ops.list(false)
 	for _, r := range list {
 		if r.Path == abs {
 			fail(c, 409, errors.New("该目录已添加"))
@@ -2048,16 +2079,16 @@ func (s *Server) createMediaRoot(c *gin.Context) {
 		}
 	}
 	r := model.MediaRoot{Path: abs, Enabled: true, SortOrder: len(list)}
-	if err := s.store.SaveMediaRoot(&r); err != nil {
+	if err := ops.save(&r); err != nil {
 		fail(c, 500, err)
 		return
 	}
 	ok(c, r)
 }
 
-func (s *Server) updateMediaRoot(c *gin.Context) {
+func (s *Server) updateRoot(c *gin.Context, ops rootOps) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	r, err := s.store.GetMediaRoot(id)
+	r, err := ops.get(id)
 	if errors.Is(err, db.ErrNotFound) {
 		fail(c, 404, err)
 		return
@@ -2086,7 +2117,7 @@ func (s *Server) updateMediaRoot(c *gin.Context) {
 			fail(c, 400, errors.New("目录不存在或不可访问"))
 			return
 		}
-		list, _ := s.store.ListMediaRoots(false)
+		list, _ := ops.list(false)
 		for _, x := range list {
 			if x.ID != id && x.Path == abs {
 				fail(c, 409, errors.New("该目录已添加"))
@@ -2101,20 +2132,16 @@ func (s *Server) updateMediaRoot(c *gin.Context) {
 	if req.SortOrder != nil {
 		r.SortOrder = *req.SortOrder
 	}
-	if err := s.store.SaveMediaRoot(&r); err != nil {
+	if err := ops.save(&r); err != nil {
 		fail(c, 500, err)
 		return
 	}
 	ok(c, r)
 }
 
-func (s *Server) deleteMediaRoot(c *gin.Context) {
+func (s *Server) deleteRoot(c *gin.Context, ops rootOps) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	list, _ := s.store.ListMediaRoots(false)
-	if len(list) <= 1 {
-		fail(c, 400, errors.New("至少保留一个扫描目录"))
-		return
-	}
+	list, _ := ops.list(false)
 	found := false
 	for _, r := range list {
 		if r.ID == id {
@@ -2126,12 +2153,21 @@ func (s *Server) deleteMediaRoot(c *gin.Context) {
 		fail(c, 404, errors.New("目录不存在"))
 		return
 	}
-	if err := s.store.DeleteMediaRoot(id); err != nil {
+	if err := ops.delete(id); err != nil {
 		fail(c, 500, err)
 		return
 	}
 	ok(c, gin.H{"deleted": id})
 }
+
+func (s *Server) listMediaRoots(c *gin.Context)  { s.listRoots(c, s.mediaRootOps()) }
+func (s *Server) createMediaRoot(c *gin.Context) { s.createRoot(c, s.mediaRootOps()) }
+func (s *Server) updateMediaRoot(c *gin.Context) { s.updateRoot(c, s.mediaRootOps()) }
+func (s *Server) deleteMediaRoot(c *gin.Context) { s.deleteRoot(c, s.mediaRootOps()) }
+func (s *Server) listAdRoots(c *gin.Context)     { s.listRoots(c, s.adRootOps()) }
+func (s *Server) createAdRoot(c *gin.Context)    { s.createRoot(c, s.adRootOps()) }
+func (s *Server) updateAdRoot(c *gin.Context)    { s.updateRoot(c, s.adRootOps()) }
+func (s *Server) deleteAdRoot(c *gin.Context)    { s.deleteRoot(c, s.adRootOps()) }
 
 // ---------- 纯音频背景视频素材库 ----------
 
