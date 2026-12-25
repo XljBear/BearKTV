@@ -57,7 +57,10 @@ func (s *Server) SetWebhook(d *webhook.Dispatcher) { s.hooks = d }
 func (s *Server) SetFetcher(f *artfetch.Client) { s.fetcher = f }
 
 func (s *Server) Router() *gin.Engine {
-	r := gin.Default()
+	// 强制 Release 模式并去掉 Gin 默认请求日志，避免输出调试信息
+	gin.SetMode(gin.ReleaseMode)
+	r := gin.New()
+	r.Use(gin.Recovery())
 	r.Use(func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		c.Next()

@@ -72,7 +72,6 @@ onMounted(async () => {
       </div>
       <div v-if="err" style="color:var(--danger);font-size:12px;margin-bottom:10px">{{ err }}</div>
       <button class="gold-btn" :disabled="loading" @click="login">{{ loading ? '登录中...' : '登录' }}</button>
-      <div class="hint" style="margin-top:16px;text-align:center">默认账号由环境变量 ADMIN_USER / ADMIN_PASSWORD 配置</div>
     </div>
   </div>
 
