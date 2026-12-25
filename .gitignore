@@ -14,3 +14,6 @@ ads/*
 server/data/*
 server/media/*
 server/ads/*
+
+# 单元测试文件不纳入版本管理
+*_test.*

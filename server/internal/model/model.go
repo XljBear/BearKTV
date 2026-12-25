@@ -3,6 +3,7 @@ package model
 import (
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mozillazg/go-pinyin"
 )
@@ -176,6 +177,20 @@ func Now() string {
 
 // NormalizeArtist 归一化艺人名称用于自动匹配：忽略大小写、点号、空格及常见连接符
 // 例如 "S.H.E" 与 "SHE" 归一化后均为 "she"
+// IsAllChinese 判断字符串是否完全由中文汉字组成（不含空格、英文字母、数字或标点）
+func IsAllChinese(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.Is(unicode.Han, r) {
+			return false
+		}
+	}
+	return true
+}
+
 func NormalizeArtist(s string) string {
 	s = strings.TrimSpace(strings.ToLower(s))
 	var b strings.Builder

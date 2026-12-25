@@ -32,6 +32,11 @@ func Open(cfg *config.Config) (*Store, error) {
 	if err := os.MkdirAll(cfg.UploadDir(), 0o755); err != nil {
 		return nil, err
 	}
+	for _, sub := range []string{"artists", "images", "fx", "bg-videos"} {
+		if err := os.MkdirAll(filepath.Join(cfg.UploadDir(), sub), 0o755); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(cfg.PrepareDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -519,6 +524,9 @@ func (s *Store) GetOrCreateArtist(name string) (model.Artist, error) {
 		return *found, nil
 	}
 	a := model.Artist{Name: name, Gender: "unknown"}
+	if model.IsAllChinese(name) {
+		a.Nationality = "中国"
+	}
 	if err := s.SaveArtist(&a); err != nil {
 		return a, err
 	}
@@ -542,6 +550,44 @@ func (s *Store) SaveArtist(a *model.Artist) error {
 	_, err := s.Exec(`UPDATE artists SET name=?,photo=?,gender=?,nationality=?,initial=?,updated_at=? WHERE id=?`,
 		a.Name, a.Photo, a.Gender, a.Nationality, a.Initial, now, a.ID)
 	return err
+}
+
+// ListArtistsWithoutPhoto 列出尚未设置头像的艺人；ids 非空时只在这些 ID 内筛选
+func (s *Store) ListArtistsWithoutPhoto(ids []int64) ([]model.Artist, error) {
+	q := `SELECT id,name,photo,gender,nationality,initial,created_at,updated_at
+		FROM artists WHERE (photo IS NULL OR photo='')`
+	args := []any{}
+	if len(ids) > 0 {
+		q += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	q += " ORDER BY id"
+	rows, err := s.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Artist{}
+	for rows.Next() {
+		var a model.Artist
+		if err := rows.Scan(&a.ID, &a.Name, &a.Photo, &a.Gender, &a.Nationality, &a.Initial, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// SetArtistPhotoIfEmpty 仅在仍未设置头像时写入本地路径，避免覆盖人工设置的头像
+func (s *Store) SetArtistPhotoIfEmpty(id int64, photo string) (bool, error) {
+	res, err := s.Exec(`UPDATE artists SET photo=?, updated_at=? WHERE id=? AND (photo IS NULL OR photo='')`, photo, model.Now(), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (s *Store) DeleteArtist(id int64) error {

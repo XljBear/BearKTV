@@ -125,3 +125,16 @@ table.data tr:hover td { background: rgba(255,255,255,.025); }
 .batch-bar button.clear { color: var(--muted); }
 .batch-check-label { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; color: var(--gold); margin-bottom: 8px; }
 .batch-check-label input[type="checkbox"] { width: 16px; height: 16px; }
+/* 艺人头像搜索选择 */
+.photo-search { margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #0e1223; }
+.photo-candidates { max-height: 260px; overflow: auto; margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.photo-candidate { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; background: rgba(255,255,255,.03); }
+.photo-candidate:hover { background: rgba(245,196,107,.08); }
+.photo-candidate img, .photo-candidate .fallback { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: #1b2038; }
+.photo-candidate .fallback { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 18px; }
+.photo-candidate .pc-info { flex: 1; min-width: 0; }
+.photo-candidate .pc-name { font-size: 13px; font-weight: 600; }
+.photo-candidate .pc-alias { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.photo-candidate button { padding: 5px 10px; border-radius: 7px; font-size: 12px; background: rgba(245,196,107,.16); color: var(--gold); white-space: nowrap; }
+.photo-candidate button:hover { background: rgba(245,196,107,.28); }
+.photo-candidate button:disabled { opacity: .5; cursor: default; }

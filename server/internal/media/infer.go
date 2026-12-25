@@ -18,6 +18,7 @@ type ImportMeta struct {
 	Title     string
 	ArtistIDs []int64
 	MD5       string
+	Languages []string
 }
 
 type pendingFile struct {
@@ -412,7 +413,46 @@ func (s *Scanner) planNewFiles(files []pendingFile) (map[string]ImportMeta, erro
 			plans[c.rel] = ImportMeta{MD5: c.md5, Title: c.stem, ArtistIDs: ids}
 		}
 	}
+	if err := s.applyDefaultLanguages(plans); err != nil {
+		return plans, err
+	}
 	return plans, nil
+}
+
+// applyDefaultLanguages 为关联了纯中文名歌手的自动导入曲目默认设置「国语」
+func (s *Scanner) applyDefaultLanguages(plans map[string]ImportMeta) error {
+	if len(plans) == 0 {
+		return nil
+	}
+	rows, err := s.store.Query("SELECT id,name FROM artists")
+	if err != nil {
+		return err
+	}
+	names := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			rows.Close()
+			return err
+		}
+		names[id] = name
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for rel, meta := range plans {
+		for _, id := range meta.ArtistIDs {
+			if model.IsAllChinese(names[id]) {
+				meta.Languages = []string{"国语"}
+				plans[rel] = meta
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // inferNewArtists 执行规则 3：按「跨文件出现次数」统计精确片段，>= 2 个不同文件出现的片段作为新艺人；

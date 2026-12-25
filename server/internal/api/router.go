@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/skip2/go-qrcode"
 
+	"homektv/internal/artfetch"
 	"homektv/internal/auth"
 	"homektv/internal/config"
 	"homektv/internal/db"
@@ -40,16 +42,19 @@ type Server struct {
 	ctrl             *queue.Controller
 	hub              *ws.Hub
 	hooks            *webhook.Dispatcher
+	fetcher          *artfetch.Client
 	customCooldownMu sync.Mutex
 	customCooldown   map[int64]time.Time // 特控按钮上次触发后的冷却截止时间
 }
 
 func New(cfg *config.Config, store *db.Store, authMgr *auth.Manager, scanner *media.Scanner, ctrl *queue.Controller, hub *ws.Hub) *Server {
 	return &Server{cfg: cfg, store: store, auth: authMgr, scan: scanner, ctrl: ctrl, hub: hub,
-		customCooldown: map[int64]time.Time{}}
+		fetcher: artfetch.New(), customCooldown: map[int64]time.Time{}}
 }
 
 func (s *Server) SetWebhook(d *webhook.Dispatcher) { s.hooks = d }
+
+func (s *Server) SetFetcher(f *artfetch.Client) { s.fetcher = f }
 
 func (s *Server) Router() *gin.Engine {
 	r := gin.Default()
@@ -98,6 +103,9 @@ func (s *Server) Router() *gin.Engine {
 			admin.POST("/artists", s.createArtist)
 			admin.PUT("/artists/:id", s.updateArtist)
 			admin.DELETE("/artists/:id", s.deleteArtist)
+			admin.POST("/artists/sync-photos", s.syncArtistPhotos)
+			admin.GET("/artists/search-photos", s.searchArtistPhotos)
+			admin.POST("/artists/fetch-photo", s.fetchArtistPhoto)
 			admin.POST("/upload", s.upload)
 			admin.GET("/files", s.listFiles)
 			admin.GET("/lrc", s.readLRC)
@@ -263,11 +271,172 @@ func (s *Server) updateArtist(c *gin.Context) {
 
 func (s *Server) deleteArtist(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	a, err := s.store.GetArtist(id)
+	if errors.Is(err, db.ErrNotFound) {
+		fail(c, 404, err)
+		return
+	}
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
 	if err := s.store.DeleteArtist(id); err != nil {
 		fail(c, 500, err)
 		return
 	}
+	s.removeArtistPhoto(a.Photo, id)
 	ok(c, gin.H{"deleted": id})
+}
+
+const (
+	uploadArtistsDir  = "artists"
+	uploadImagesDir   = "images"
+	uploadFXDir       = "fx"
+	uploadBgVideosDir = "bg-videos"
+)
+
+// removeArtistPhoto 删除歌手后清理其本地头像文件；共享同一路径或外部地址则不删除
+func (s *Server) removeArtistPhoto(photo string, deletedID int64) {
+	if !strings.HasPrefix(photo, "/uploads/") {
+		return
+	}
+	rel := strings.TrimPrefix(photo, "/uploads/")
+	if rel == "" || strings.Contains(rel, "..") || strings.ContainsAny(rel, `\`) || filepath.IsAbs(rel) {
+		return
+	}
+	rel = filepath.Clean(rel)
+	if dir := filepath.Dir(rel); dir != "." && dir != uploadArtistsDir && dir != uploadImagesDir {
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(rel))
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif":
+	default:
+		return
+	}
+	list, err := s.store.ListArtists("")
+	if err != nil {
+		return
+	}
+	for _, a := range list {
+		if a.ID != deletedID && a.Photo == photo {
+			return
+		}
+	}
+	_ = os.Remove(filepath.Join(s.cfg.UploadDir(), rel))
+}
+
+type syncPhotoItem struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"` // ok / no_match / no_photo / failed
+	Photo  string `json:"photo,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// syncArtistPhotos 为未设置头像的艺人按完全一致的姓名从网易云拉取头像并保存到本地
+func (s *Server) syncArtistPhotos(c *gin.Context) {
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	_ = c.ShouldBindJSON(&req) // 允许空 body，表示同步全部未设置头像的艺人
+	artists, err := s.store.ListArtistsWithoutPhoto(req.IDs)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
+	defer cancel()
+	results := make([]syncPhotoItem, 0, len(artists))
+	matched, noMatch, failed := 0, 0, 0
+	for i, a := range artists {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				results = append(results, syncPhotoItem{ID: a.ID, Name: a.Name, Status: "failed", Reason: "同步超时"})
+				failed++
+				continue
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+		item := syncPhotoItem{ID: a.ID, Name: a.Name}
+		picURL, err := s.fetcher.ExactPhotoURL(ctx, a.Name)
+		switch {
+		case errors.Is(err, artfetch.ErrNotFound):
+			item.Status = "no_match"
+			noMatch++
+		case errors.Is(err, artfetch.ErrNoPhoto):
+			item.Status = "no_photo"
+			noMatch++
+		case err != nil:
+			item.Status = "failed"
+			item.Reason = err.Error()
+			failed++
+		default:
+			local, derr := s.fetcher.Download(ctx, picURL, filepath.Join(s.cfg.UploadDir(), uploadArtistsDir), "/uploads/"+uploadArtistsDir, fmt.Sprintf("%d", a.ID))
+			if derr != nil {
+				item.Status = "failed"
+				item.Reason = derr.Error()
+				failed++
+			} else if updated, uerr := s.store.SetArtistPhotoIfEmpty(a.ID, local); uerr != nil {
+				item.Status = "failed"
+				item.Reason = uerr.Error()
+				failed++
+			} else if updated {
+				item.Status = "ok"
+				item.Photo = local
+				matched++
+			} else {
+				item.Status = "failed"
+				item.Reason = "头像已被设置，跳过"
+				failed++
+			}
+		}
+		results = append(results, item)
+	}
+	ok(c, gin.H{
+		"total":    len(artists),
+		"matched":  matched,
+		"no_match": noMatch,
+		"failed":   failed,
+		"results":  results,
+	})
+}
+
+// searchArtistPhotos 按姓名搜索候选头像，供后台人工选择
+func (s *Server) searchArtistPhotos(c *gin.Context) {
+	q := strings.TrimSpace(c.Query("q"))
+	if q == "" {
+		fail(c, 400, errors.New("请输入搜索关键字"))
+		return
+	}
+	list, err := s.fetcher.Search(c.Request.Context(), q, 30)
+	if err != nil {
+		fail(c, 502, err)
+		return
+	}
+	ok(c, gin.H{"items": list})
+}
+
+// fetchArtistPhoto 将选中的网易云头像下载到本地并返回本地路径
+func (s *Server) fetchArtistPhoto(c *gin.Context) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	local, err := s.fetcher.Download(c.Request.Context(), req.URL, filepath.Join(s.cfg.UploadDir(), uploadArtistsDir), "/uploads/"+uploadArtistsDir, "pick")
+	if err != nil {
+		if errors.Is(err, artfetch.ErrBadURL) || errors.Is(err, artfetch.ErrBadImage) {
+			fail(c, 400, err)
+		} else {
+			fail(c, 502, err)
+		}
+		return
+	}
+	ok(c, gin.H{"url": local})
 }
 
 func (s *Server) upload(c *gin.Context) {
@@ -281,13 +450,26 @@ func (s *Server) upload(c *gin.Context) {
 		fail(c, 400, errors.New("仅支持 jpg/png/webp/gif 图片"))
 		return
 	}
+	category := strings.TrimSpace(c.PostForm("category"))
+	if category == "" {
+		category = uploadImagesDir
+	}
+	if category != uploadArtistsDir && category != uploadImagesDir {
+		fail(c, 400, errors.New("上传分类无效"))
+		return
+	}
+	dir := filepath.Join(s.cfg.UploadDir(), category)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fail(c, 500, err)
+		return
+	}
 	name := fmt.Sprintf("photo_%d_%d%s", os.Getpid(), time.Now().UnixNano(), ext)
-	dst := filepath.Join(s.cfg.UploadDir(), name)
+	dst := filepath.Join(dir, name)
 	if err := c.SaveUploadedFile(f, dst); err != nil {
 		fail(c, 500, err)
 		return
 	}
-	ok(c, gin.H{"url": "/uploads/" + name})
+	ok(c, gin.H{"url": "/uploads/" + category + "/" + name})
 }
 
 func (s *Server) listFiles(c *gin.Context) {
@@ -1323,12 +1505,17 @@ func (s *Server) uploadInteractionAudio(c *gin.Context) {
 		fail(c, 400, fmt.Errorf("仅支持 mp3/wav/m4a/aac/ogg/flac/webm 音频"))
 		return
 	}
-	name := fmt.Sprintf("fx_%d_%d%s", os.Getpid(), time.Now().UnixNano(), ext)
-	if err := c.SaveUploadedFile(f, filepath.Join(s.cfg.UploadDir(), name)); err != nil {
+	dir := filepath.Join(s.cfg.UploadDir(), uploadFXDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fail(c, 500, err)
 		return
 	}
-	ok(c, gin.H{"url": "/uploads/" + name})
+	name := fmt.Sprintf("fx_%d_%d%s", os.Getpid(), time.Now().UnixNano(), ext)
+	if err := c.SaveUploadedFile(f, filepath.Join(dir, name)); err != nil {
+		fail(c, 500, err)
+		return
+	}
+	ok(c, gin.H{"url": "/uploads/" + uploadFXDir + "/" + name})
 }
 
 func (s *Server) triggerInteraction(c *gin.Context) {
@@ -1975,7 +2162,7 @@ func (s *Server) uploadBgVideo(c *gin.Context) {
 		fail(c, 400, fmt.Errorf("仅支持 mp4/mov/mkv/webm/avi/m4v/ts 视频"))
 		return
 	}
-	dir := filepath.Join(s.cfg.UploadDir(), "bg-videos")
+	dir := filepath.Join(s.cfg.UploadDir(), uploadBgVideosDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fail(c, 500, err)
 		return

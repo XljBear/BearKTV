@@ -297,6 +297,7 @@ func (s *Scanner) ImportFileWithMeta(rel string, lrcByBase map[string]string, me
 		MD5:       sum,
 		Title:     inferredTitle,
 		ArtistIDs: auto.ArtistIDs,
+		Languages: auto.Languages,
 		MediaType: mediaType,
 		FilePath:  rel,
 		FileName:  fileName,
