@@ -174,6 +174,21 @@ func Now() string {
 	return time.Now().UTC().Format(time.RFC3339)
 }
 
+// NormalizeArtist 归一化艺人名称用于自动匹配：忽略大小写、点号、空格及常见连接符
+// 例如 "S.H.E" 与 "SHE" 归一化后均为 "she"
+func NormalizeArtist(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '.', '·', '•', ' ', '\u3000', '-', '－', '–', '—', '_', '~':
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 var pyArgs = pinyin.Args{
 	Style:     pinyin.FirstLetter,
 	Separator: "",

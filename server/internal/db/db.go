@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"homektv/internal/config"
 	"homektv/internal/model"
@@ -20,7 +21,8 @@ var ErrNotFound = errors.New("not found")
 
 type Store struct {
 	*sql.DB
-	cfg *config.Config
+	cfg      *config.Config
+	artistMu sync.Mutex
 }
 
 func Open(cfg *config.Config) (*Store, error) {
@@ -486,6 +488,43 @@ func (s *Store) GetArtist(id int64) (model.Artist, error) {
 	return a, err
 }
 
+// GetOrCreateArtist 按名称查找艺人，不存在则创建（供扫描自动推断使用）
+func (s *Store) GetOrCreateArtist(name string) (model.Artist, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return model.Artist{}, ErrNotFound
+	}
+	s.artistMu.Lock()
+	defer s.artistMu.Unlock()
+	rows, err := s.Query("SELECT id,name,photo,gender,nationality,initial,created_at,updated_at FROM artists")
+	if err != nil {
+		return model.Artist{}, err
+	}
+	key := model.NormalizeArtist(name)
+	var found *model.Artist
+	for rows.Next() {
+		var a model.Artist
+		if err := rows.Scan(&a.ID, &a.Name, &a.Photo, &a.Gender, &a.Nationality, &a.Initial, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			rows.Close()
+			return model.Artist{}, err
+		}
+		if model.NormalizeArtist(a.Name) == key {
+			cp := a
+			found = &cp
+			break
+		}
+	}
+	rows.Close()
+	if found != nil {
+		return *found, nil
+	}
+	a := model.Artist{Name: name, Gender: "unknown"}
+	if err := s.SaveArtist(&a); err != nil {
+		return a, err
+	}
+	return a, nil
+}
+
 func (s *Store) SaveArtist(a *model.Artist) error {
 	a.Initial = model.Initial(a.Name)
 	now := model.Now()
@@ -809,6 +848,70 @@ func (s *Store) DeleteSong(id int64) error {
 	}
 	_, err := s.Exec("DELETE FROM songs WHERE id=?", id)
 	return err
+}
+
+// BatchUpdateSongs 批量更新选中歌曲的歌手/语种，仅更新显式指定的字段
+func (s *Store) BatchUpdateSongs(ids []int64, artistIDs []int64, languages []string, setArtists, setLangs bool) (int, error) {
+	if len(ids) == 0 || (!setArtists && !setLangs) {
+		return 0, nil
+	}
+	var aArg, lArg any
+	if setArtists {
+		b, _ := json.Marshal(artistIDs)
+		aArg = string(b)
+	}
+	if setLangs {
+		b, _ := json.Marshal(languages)
+		lArg = string(b)
+	}
+	tx, err := s.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := model.Now()
+	updated := 0
+	for _, id := range ids {
+		res, err := tx.Exec(`UPDATE songs SET artist_ids=COALESCE(?,artist_ids), languages=COALESCE(?,languages), updated_at=? WHERE id=?`,
+			aArg, lArg, now, id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		updated += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
+// BatchDeleteSongs 批量移除歌曲（同时清理播放队列引用），不删除源文件
+func (s *Store) BatchDeleteSongs(ids []int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	deleted := 0
+	for _, id := range ids {
+		if _, err := tx.Exec("DELETE FROM queue WHERE song_id=?", id); err != nil {
+			return 0, err
+		}
+		res, err := tx.Exec("DELETE FROM songs WHERE id=?", id)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		deleted += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
 }
 
 func (s *Store) CountSongs() (int, error) {

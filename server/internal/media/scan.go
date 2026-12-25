@@ -151,12 +151,46 @@ func (s *Scanner) scanRoot(rt model.MediaRoot) {
 		return nil
 	})
 
+	// 先筛出本次新发现的媒体文件（按 MD5 判定），再整批推断歌手与歌名
+	md5ByRel := map[string]string{}
+	newFiles := []pendingFile{}
+	for _, rel := range mediaFiles {
+		s.mu.Lock()
+		s.stat.CurrentPath = rt.Path + "/" + strings.TrimPrefix(rel, prefix+"/")
+		s.mu.Unlock()
+		abs, err := s.store.SongAbsPath(rel)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			continue
+		}
+		sum, err := ffmpeg.HashFile(abs)
+		if err != nil {
+			continue
+		}
+		md5ByRel[rel] = sum
+		if _, err := s.store.GetSongByMD5(sum); err == nil {
+			continue
+		}
+		newFiles = append(newFiles, pendingFile{rel: rel, md5: sum, size: info.Size()})
+	}
+	plans, err := s.planNewFiles(newFiles)
+	if err != nil {
+		plans = map[string]ImportMeta{}
+	}
+
 	for _, rel := range mediaFiles {
 		s.mu.Lock()
 		s.stat.Scanned++
 		s.stat.CurrentPath = rt.Path + "/" + strings.TrimPrefix(rel, prefix+"/")
 		s.mu.Unlock()
-		if _, err := s.ImportFile(rel, lrcByBase); err != nil {
+		meta := plans[rel]
+		if meta.MD5 == "" {
+			meta.MD5 = md5ByRel[rel]
+		}
+		if _, err := s.ImportFileWithMeta(rel, lrcByBase, &meta); err != nil {
 			s.incError()
 		}
 	}
@@ -172,8 +206,13 @@ func baseKey(rel string) string {
 	return strings.TrimSuffix(strings.ToLower(rel), filepath.Ext(rel))
 }
 
-// ImportFile 通过 MD5 导入/更新单个媒体文件；已存在则只刷新路径与媒体技术信息，保留人工编辑的元数据
+// ImportFile 通过 MD5 导入/更新单个媒体文件；新文件自动按目录/文件名/计数规则推断歌名与歌手
 func (s *Scanner) ImportFile(rel string, lrcByBase map[string]string) (model.Song, error) {
+	return s.ImportFileWithMeta(rel, lrcByBase, nil)
+}
+
+// ImportFileWithMeta 导入媒体文件；meta 非空时采用预先推断的歌名与歌手（扫描批处理），否则按单文件规则推断
+func (s *Scanner) ImportFileWithMeta(rel string, lrcByBase map[string]string, meta *ImportMeta) (model.Song, error) {
 	abs, err := s.store.SongAbsPath(rel)
 	if err != nil {
 		return model.Song{}, err
@@ -182,9 +221,15 @@ func (s *Scanner) ImportFile(rel string, lrcByBase map[string]string) (model.Son
 	if err != nil {
 		return model.Song{}, err
 	}
-	sum, err := ffmpeg.HashFile(abs)
-	if err != nil {
-		return model.Song{}, err
+	sum := ""
+	if meta != nil {
+		sum = meta.MD5
+	}
+	if sum == "" {
+		sum, err = ffmpeg.HashFile(abs)
+		if err != nil {
+			return model.Song{}, err
+		}
 	}
 	if err := s.store.UpsertFileIndex(sum, rel, info.Size()); err != nil {
 		return model.Song{}, err
@@ -235,9 +280,23 @@ func (s *Scanner) ImportFile(rel string, lrcByBase map[string]string) (model.Son
 		return existing, nil
 	}
 
+	auto := meta
+	if auto == nil {
+		plans, err := s.planNewFiles([]pendingFile{{rel: rel, md5: sum, size: info.Size()}})
+		if err != nil {
+			return model.Song{}, err
+		}
+		p := plans[rel]
+		auto = &p
+	}
+	inferredTitle := auto.Title
+	if inferredTitle == "" {
+		inferredTitle = title
+	}
 	so := model.Song{
 		MD5:       sum,
-		Title:     title,
+		Title:     inferredTitle,
+		ArtistIDs: auto.ArtistIDs,
 		MediaType: mediaType,
 		FilePath:  rel,
 		FileName:  fileName,

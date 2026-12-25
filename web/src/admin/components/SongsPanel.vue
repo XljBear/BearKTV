@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { get, post, del } from '../../shared/api'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { get, post, put, del } from '../../shared/api'
 import type { Song, Artist, MediaFile } from '../../shared/types'
 import SongEditor from './SongEditor.vue'
 
@@ -22,9 +22,52 @@ const manualPicker = ref<{ open: boolean; dir: string; files: MediaFile[] }>({ o
 const languages = ['国语', '粤语', '英语', '日语', '韩语', '闽南语', '其他']
 const initials = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'.split('')
 
+// 批量选择与编辑
+const selectedIds = ref<number[]>([])
+const batchDeleting = ref(false)
+const batchEdit = ref<{
+  open: boolean; applyArtists: boolean; applyLanguages: boolean
+  artistIDs: number[]; languages: string[]; saving: boolean
+}>({ open: false, applyArtists: false, applyLanguages: false, artistIDs: [], languages: [], saving: false })
+const pickerRef = ref<HTMLElement | null>(null)
+const artistInputRef = ref<HTMLInputElement | null>(null)
+const artistQuery = ref('')
+const artistOpen = ref(false)
+const artistActive = ref(0)
+const artistLimit = 200
+const creatingArtist = ref(false)
+
 const activeArtists = computed(() => artists.value.filter(a => a.song_count > 0))
 const otherArtists = computed(() => artists.value.filter(a => a.song_count === 0))
 const showTable = computed(() => view.value !== 'artists')
+const allPageSelected = computed(() => songs.value.length > 0 && songs.value.every(s => selectedIds.value.indexOf(s.id) >= 0))
+const somePageSelected = computed(() => songs.value.some(s => selectedIds.value.indexOf(s.id) >= 0))
+const matchedArtists = computed<Artist[]>(() => {
+  const terms = artistQuery.value.trim().toLowerCase().split(/[\s,，、]+/).filter(Boolean)
+  if (!terms.length) return artists.value
+  return artists.value.filter(a => {
+    const name = a.name.toLowerCase()
+    const initial = (a.initial || '').toLowerCase()
+    return terms.every(t => name.indexOf(t) >= 0 || initial.indexOf(t) >= 0)
+  })
+})
+const visibleArtists = computed(() => matchedArtists.value.slice(0, artistLimit))
+const hiddenArtistCount = computed(() => Math.max(0, matchedArtists.value.length - artistLimit))
+const canCreateArtist = computed(() => {
+  const name = artistQuery.value.trim()
+  return !!name && !artists.value.some(a => a.name.toLowerCase() === name.toLowerCase())
+})
+
+watch(artistQuery, () => { artistActive.value = 0; artistOpen.value = true })
+watch(artistActive, async () => {
+  await nextTick()
+  pickerRef.value?.querySelector('.ap-option.active')?.scrollIntoView({ block: 'nearest' })
+})
+function onDocMouseDown(e: MouseEvent) {
+  if (pickerRef.value && !pickerRef.value.contains(e.target as Node)) artistOpen.value = false
+}
+onMounted(() => document.addEventListener('mousedown', onDocMouseDown))
+onBeforeUnmount(() => document.removeEventListener('mousedown', onDocMouseDown))
 
 function fmtDur(s: number) {
   if (!s) return '--:--'
@@ -62,6 +105,7 @@ async function refresh() {
 }
 
 function backToArtists() {
+  clearSelection()
   view.value = 'artists'
   selectedArtist.value = null
   keyword.value = ''
@@ -73,6 +117,7 @@ function backToArtists() {
 }
 
 function selectArtist(a: Artist) {
+  clearSelection()
   view.value = 'songs'
   selectedArtist.value = a
   keyword.value = ''
@@ -84,6 +129,7 @@ function selectArtist(a: Artist) {
 }
 
 function selectUnassigned() {
+  clearSelection()
   view.value = 'unassigned'
   selectedArtist.value = null
   keyword.value = ''
@@ -98,6 +144,119 @@ async function remove(s: Song) {
   if (!confirm('确认从曲库移除「' + s.title + '」？源文件不会被删除。')) return
   try { await del('/api/admin/songs/' + s.id); emit('notify', '已移除'); refresh() }
   catch (e: any) { emit('notify', e.message) }
+}
+
+function clearSelection() { selectedIds.value = [] }
+
+function toggleSelect(id: number) {
+  const i = selectedIds.value.indexOf(id)
+  if (i >= 0) selectedIds.value.splice(i, 1)
+  else selectedIds.value.push(id)
+}
+
+function toggleSelectAllPage() {
+  if (allPageSelected.value) {
+    const pageIDs = new Set(songs.value.map(s => s.id))
+    selectedIds.value = selectedIds.value.filter(id => !pageIDs.has(id))
+  } else {
+    const set = new Set(selectedIds.value)
+    for (const s of songs.value) set.add(s.id)
+    selectedIds.value = Array.from(set)
+  }
+}
+
+function openBatchEdit(mode: 'artists' | 'languages') {
+  batchEdit.value = {
+    open: true,
+    applyArtists: mode === 'artists',
+    applyLanguages: mode === 'languages',
+    artistIDs: [], languages: [], saving: false,
+  }
+  artistQuery.value = ''
+  artistOpen.value = false
+  artistActive.value = 0
+}
+
+function toggleBatchArtist(id: number) {
+  const idx = batchEdit.value.artistIDs.indexOf(id)
+  if (idx >= 0) batchEdit.value.artistIDs.splice(idx, 1)
+  else batchEdit.value.artistIDs.push(id)
+}
+
+function onBatchArtistKeydown(e: KeyboardEvent) {
+  if (!artistOpen.value) {
+    if (e.key === 'ArrowDown' || e.key === 'Enter') { artistOpen.value = true; e.preventDefault() }
+    return
+  }
+  const list = visibleArtists.value
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    artistActive.value = Math.min(artistActive.value + 1, Math.max(0, list.length - 1))
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    artistActive.value = Math.max(artistActive.value - 1, 0)
+  } else if (e.key === 'Enter') {
+    e.preventDefault()
+    if (list[artistActive.value]) toggleBatchArtist(list[artistActive.value].id)
+    else if (canCreateArtist.value) createBatchArtist()
+  } else if (e.key === 'Escape') {
+    artistOpen.value = false
+    artistInputRef.value?.blur()
+  }
+}
+
+async function createBatchArtist() {
+  const name = artistQuery.value.trim()
+  if (!name || creatingArtist.value) return
+  creatingArtist.value = true
+  try {
+    const created = await post<Artist>('/api/admin/artists', { name })
+    artists.value.push(created)
+    artists.value.sort((a, b) => (a.initial || '').localeCompare(b.initial || '') || a.name.localeCompare(b.name, 'zh-CN'))
+    if (batchEdit.value.artistIDs.indexOf(created.id) < 0) batchEdit.value.artistIDs.push(created.id)
+    artistQuery.value = ''
+    artistOpen.value = true
+    emit('notify', '已新建并选中歌手「' + created.name + '」')
+  } catch (e: any) { emit('notify', e.message) } finally { creatingArtist.value = false }
+}
+
+function toggleBatchLanguage(l: string) {
+  const idx = batchEdit.value.languages.indexOf(l)
+  if (idx >= 0) batchEdit.value.languages.splice(idx, 1)
+  else batchEdit.value.languages.push(l)
+}
+
+async function saveBatchEdit() {
+  const ids = [...selectedIds.value]
+  if (!ids.length) { emit('notify', '请先选择歌曲'); return }
+  const body: any = { ids }
+  if (batchEdit.value.applyArtists) body.artist_ids = [...batchEdit.value.artistIDs]
+  if (batchEdit.value.applyLanguages) body.languages = [...batchEdit.value.languages]
+  if (!batchEdit.value.applyArtists && !batchEdit.value.applyLanguages) {
+    emit('notify', '请至少勾选一项要修改的内容')
+    return
+  }
+  batchEdit.value.saving = true
+  try {
+    const res = await put<{ updated: number }>('/api/admin/songs/batch', body)
+    batchEdit.value.open = false
+    artistOpen.value = false
+    clearSelection()
+    emit('notify', '已批量更新 ' + (res.updated || 0) + ' 首歌曲')
+    await refresh()
+  } catch (e: any) { emit('notify', e.message) } finally { batchEdit.value.saving = false }
+}
+
+async function batchDelete() {
+  const ids = [...selectedIds.value]
+  if (!ids.length || !confirm('确认从曲库移除选中的 ' + ids.length + ' 首歌曲？源文件不会被删除。')) return
+  batchDeleting.value = true
+  try {
+    const res = await del<{ deleted: number }>('/api/admin/songs/batch', { ids })
+    clearSelection()
+    emit('notify', '已移除 ' + (res.deleted || 0) + ' 首歌曲')
+    await refresh()
+  } catch (e: any) { emit('notify', e.message) } finally { batchDeleting.value = false }
 }
 
 async function openManual() {
@@ -215,15 +374,25 @@ onMounted(refresh)
       </div>
 
       <div class="card" style="padding:0;overflow:auto">
-        <table class="data">
+        <div class="batch-bar" v-if="selectedIds.length">
+          <span>已选 <b>{{ selectedIds.length }}</b> 首</span>
+          <button @click="openBatchEdit('artists')">批量编辑艺人</button>
+          <button @click="openBatchEdit('languages')">批量编辑语种</button>
+          <button class="danger" :disabled="batchDeleting" @click="batchDelete">{{ batchDeleting ? '删除中...' : '批量删除' }}</button>
+          <button class="clear" @click="clearSelection">清空选择</button>
+        </div>
+        <table class="data song-table">
           <thead>
             <tr>
+              <th><input type="checkbox" :checked="allPageSelected" @change="toggleSelectAllPage"
+                :title="somePageSelected && !allPageSelected ? '部分选中，点击全选本页' : '全选/取消本页'" /></th>
               <th>歌曲</th><th>歌手</th><th>语种</th><th>类型</th><th>时长</th>
               <th>原唱 / 伴奏</th><th>点播</th><th>操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="s in songs" :key="s.id">
+            <tr v-for="s in songs" :key="s.id" :class="{ 'row-selected': selectedIds.indexOf(s.id) >= 0 }">
+              <td><input type="checkbox" :checked="selectedIds.indexOf(s.id) >= 0" @change="toggleSelect(s.id)" /></td>
               <td>
                 <div style="font-weight:700">{{ s.title }}</div>
                 <div class="hint">{{ s.file_path }} · {{ s.md5.slice(0, 8) }}</div>
@@ -272,6 +441,69 @@ onMounted(refresh)
               <button @click="pickManual(f)">{{ f.dir ? '进入' : '选择' }}</button>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-mask" v-if="batchEdit.open" @click.self="batchEdit.open = false">
+      <div class="modal" style="max-width:620px">
+        <div class="modal-head">
+          <h2>批量编辑 · 已选 {{ selectedIds.length }} 首</h2>
+          <button @click="batchEdit.open = false">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="field">
+            <label class="batch-check-label"><input type="checkbox" v-model="batchEdit.applyArtists" /> 修改歌手（覆盖所选歌曲的歌手）</label>
+            <div class="artist-picker" v-if="batchEdit.applyArtists" ref="pickerRef">
+              <div class="ap-selected" v-if="batchEdit.artistIDs.length">
+                <span class="ap-tag" v-for="id in batchEdit.artistIDs" :key="id">
+                  {{ (artists.find(a => a.id === id) || {}).name || id }}
+                  <button type="button" title="移除" @click="toggleBatchArtist(id)">✕</button>
+                </span>
+              </div>
+              <div class="ap-input-row">
+                <input ref="artistInputRef" v-model="artistQuery" type="text"
+                  placeholder="输入歌手名或拼音首字母检索，如 zjl / 周杰伦"
+                  @focus="artistOpen = true" @keydown="onBatchArtistKeydown" />
+                <button type="button" class="ap-clear" v-if="batchEdit.artistIDs.length" @click="batchEdit.artistIDs = []">清空已选</button>
+              </div>
+              <div class="ap-dropdown" v-if="artistOpen">
+                <div class="ap-list" v-if="visibleArtists.length">
+                  <button type="button" class="ap-option" v-for="(a, i) in visibleArtists" :key="a.id"
+                    :class="{ on: batchEdit.artistIDs.indexOf(a.id) >= 0, active: i === artistActive }"
+                    @mousemove="artistActive = i" @mousedown.prevent="toggleBatchArtist(a.id)">
+                    <span class="ap-check">{{ batchEdit.artistIDs.indexOf(a.id) >= 0 ? '✓' : '' }}</span>
+                    <span class="ap-name">{{ a.name }}</span>
+                    <span class="ap-count" v-if="a.song_count">{{ a.song_count }} 首</span>
+                  </button>
+                </div>
+                <div class="ap-empty" v-else>没有匹配的歌手</div>
+                <div class="ap-foot">
+                  <button type="button" class="ap-create" v-if="canCreateArtist" :disabled="creatingArtist"
+                    @mousedown.prevent="createBatchArtist">+ 新建歌手「{{ artistQuery.trim() }}」并选中</button>
+                  <span class="hint" v-else>共 {{ artists.length }} 位歌手 · 点击列表可勾选/取消</span>
+                  <span class="hint" v-if="hiddenArtistCount > 0">还有 {{ hiddenArtistCount }} 位未显示，请继续输入缩小范围</span>
+                </div>
+              </div>
+            </div>
+            <span class="hint">不选择任何歌手并保存，可将所选歌曲的歌手清空</span>
+          </div>
+
+          <div class="field">
+            <label class="batch-check-label"><input type="checkbox" v-model="batchEdit.applyLanguages" /> 修改语种（覆盖所选歌曲的语种）</label>
+            <div class="check-grid" v-if="batchEdit.applyLanguages">
+              <button v-for="l in languages" :key="l" class="check-chip"
+                :class="{ on: batchEdit.languages.indexOf(l) >= 0 }" @click="toggleBatchLanguage(l)">{{ l }}</button>
+              <button class="check-chip" v-if="batchEdit.languages.length" @click="batchEdit.languages = []">清空语种</button>
+            </div>
+            <span class="hint">不选择任何语种并保存，可将所选歌曲的语种清空</span>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="ghost-btn" @click="batchEdit.open = false">取消</button>
+          <button class="gold-btn" :disabled="batchEdit.saving" @click="saveBatchEdit">
+            {{ batchEdit.saving ? '保存中...' : '应用到 ' + selectedIds.length + ' 首歌曲' }}
+          </button>
         </div>
       </div>
     </div>

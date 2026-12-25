@@ -46,8 +46,8 @@ export function put<T = any>(path: string, body?: any): Promise<T> {
   return request<T>(path, { method: 'PUT', body: serializeBody(body) })
 }
 
-export function del<T = any>(path: string): Promise<T> {
-  return request<T>(path, { method: 'DELETE' })
+export function del<T = any>(path: string, body?: any): Promise<T> {
+  return request<T>(path, { method: 'DELETE', body: serializeBody(body) })
 }
 
 export function get<T = any>(path: string): Promise<T> {

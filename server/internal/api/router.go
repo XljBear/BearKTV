@@ -114,6 +114,8 @@ func (s *Server) Router() *gin.Engine {
 			admin.PUT("/webhooks", s.saveWebhooks)
 			admin.POST("/webhooks/test", s.testWebhook)
 			admin.POST("/songs", s.manualAddSong)
+			admin.PUT("/songs/batch", s.batchUpdateSongs)
+			admin.DELETE("/songs/batch", s.batchDeleteSongs)
 			admin.PUT("/songs/:id", s.updateSong)
 			admin.DELETE("/songs/:id", s.deleteSong)
 			admin.GET("/ads", s.listAds)
@@ -644,6 +646,107 @@ func (s *Server) deleteSong(c *gin.Context) {
 	s.ctrl.EnsurePrepared()
 	s.ctrl.Sync()
 	ok(c, gin.H{"deleted": id})
+}
+
+type batchSongsRequest struct {
+	IDs       []int64   `json:"ids"`
+	ArtistIDs *[]int64  `json:"artist_ids"`
+	Languages *[]string `json:"languages"`
+}
+
+func uniqueSongIDs(ids []int64) []int64 {
+	seen := map[int64]bool{}
+	out := []int64{}
+	for _, id := range ids {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (s *Server) batchUpdateSongs(c *gin.Context) {
+	var req batchSongsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	ids := uniqueSongIDs(req.IDs)
+	if len(ids) == 0 {
+		fail(c, 400, errors.New("请先选择歌曲"))
+		return
+	}
+	if req.ArtistIDs == nil && req.Languages == nil {
+		fail(c, 400, errors.New("没有需要修改的字段"))
+		return
+	}
+	artistIDs := []int64{}
+	if req.ArtistIDs != nil {
+		list, err := s.store.ListArtists("")
+		if err != nil {
+			fail(c, 500, err)
+			return
+		}
+		valid := map[int64]bool{}
+		for _, a := range list {
+			valid[a.ID] = true
+		}
+		seen := map[int64]bool{}
+		for _, id := range *req.ArtistIDs {
+			if !valid[id] {
+				fail(c, 400, fmt.Errorf("歌手不存在: %d", id))
+				return
+			}
+			if !seen[id] {
+				seen[id] = true
+				artistIDs = append(artistIDs, id)
+			}
+		}
+	}
+	langs := []string{}
+	if req.Languages != nil {
+		seen := map[string]bool{}
+		for _, l := range *req.Languages {
+			l = strings.TrimSpace(l)
+			if l != "" && !seen[l] {
+				seen[l] = true
+				langs = append(langs, l)
+			}
+		}
+	}
+	n, err := s.store.BatchUpdateSongs(ids, artistIDs, langs, req.ArtistIDs != nil, req.Languages != nil)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	s.ctrl.EnsurePrepared()
+	s.ctrl.Sync()
+	s.ctrl.BroadcastBgVideo()
+	ok(c, gin.H{"updated": n})
+}
+
+func (s *Server) batchDeleteSongs(c *gin.Context) {
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, 400, err)
+		return
+	}
+	ids := uniqueSongIDs(req.IDs)
+	if len(ids) == 0 {
+		fail(c, 400, errors.New("请先选择歌曲"))
+		return
+	}
+	n, err := s.store.BatchDeleteSongs(ids)
+	if err != nil {
+		fail(c, 500, err)
+		return
+	}
+	s.ctrl.EnsurePrepared()
+	s.ctrl.Sync()
+	ok(c, gin.H{"deleted": n})
 }
 
 func (s *Server) meta(c *gin.Context) {
