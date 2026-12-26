@@ -715,8 +715,8 @@ onUnmounted(() => {
                     <span class="chat-tag" v-else>待唱 {{ pad2(i) }}</span>
                     <div class="chat-btns">
                       <button v-if="i === 0" :disabled="!canSkip" :class="{ disabled: !canSkip }" @click="control('skip')">切歌</button>
-                      <button v-else @click="playNextItem(it.id)">插队</button>
-                      <button class="danger" @click="removeItem(it.id)">删除</button>
+                      <button v-if="i > 1" @click="playNextItem(it.id)">插队</button>
+                      <button v-if="i > 0" class="danger" @click="removeItem(it.id)">删除</button>
                     </div>
                   </div>
                 </div>

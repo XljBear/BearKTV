@@ -9,9 +9,23 @@ import (
 	"homektv/internal/model"
 )
 
-// 常见文件名分隔符：半角/全角连字符、破折号、空格、全角空格、下划线、波浪号及常见中英文标点
-var titleSepRe = regexp.MustCompile(`[\s\x{3000}\-－–—_~、，,;；|/＋+]+`)
-var titleEdgeTrim = " \t\u3000-－–—_~、，,;；|/＋+"
+// 常见文件名分隔符：半角/全角连字符、破折号、空格、全角空格、下划线、波浪号、&（双人对唱/合辑连接符）及常见中英文标点
+var titleSepRe = regexp.MustCompile(`[\s\x{3000}\-－–—_~、，,;；|/＋+&＆]+`)
+var titleEdgeTrim = " \t\u3000-－–—_~、，,;；|/＋+&＆"
+
+// isAmpSep 判断分隔符是否为 & / ＆（允许两侧带空格），用于识别「张三&李四」这类合唱歌手组
+func isAmpSep(sep string) bool {
+	s := strings.TrimSpace(sep)
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r != '&' && r != '＆' {
+			return false
+		}
+	}
+	return true
+}
 
 // ImportMeta 扫描导入新文件时自动推断出的元数据（MD5 可选，用于避免重复计算）
 type ImportMeta struct {
@@ -30,11 +44,13 @@ type pendingFile struct {
 type titlePart struct {
 	text  string
 	isSep bool
+	isAmp bool // 分隔符为 & / ＆
 }
 
 type nameChunk struct {
-	text  string
-	index int // 在 titlePart 切片中的下标
+	text     string
+	index    int // 在 titlePart 切片中的下标
+	ampGroup int // >0 表示属于文件名开头由 & 连接的歌手组
 }
 
 type artistIndex struct {
@@ -79,7 +95,8 @@ func splitTitleParts(title string) []titlePart {
 		if loc[0] > pos {
 			parts = append(parts, titlePart{text: title[pos:loc[0]]})
 		}
-		parts = append(parts, titlePart{text: title[loc[0]:loc[1]], isSep: true})
+		sep := title[loc[0]:loc[1]]
+		parts = append(parts, titlePart{text: sep, isSep: true, isAmp: isAmpSep(sep)})
 		pos = loc[1]
 	}
 	if pos < len(title) {
@@ -89,28 +106,82 @@ func splitTitleParts(title string) []titlePart {
 }
 
 func titleChunks(parts []titlePart) []nameChunk {
+	// 只标记文件名开头由 & 连接的连续歌手组（如「刘德华&梁朝伟-无间道」），
+	// 避免把歌名里的 &（如「歌手 - A&B」）误判为歌手
+	groupOf := map[int]int{}
+	i := 0
+	for i < len(parts) && parts[i].isSep {
+		i++
+	}
+	if i < len(parts) && !parts[i].isSep {
+		j := i
+		joined := false
+		for j+2 < len(parts) && parts[j+1].isAmp && !parts[j+2].isSep {
+			joined = true
+			j += 2
+		}
+		if joined {
+			for k := i; k <= j; k += 2 {
+				groupOf[k] = 1
+			}
+		}
+	}
 	out := []nameChunk{}
 	for i, p := range parts {
 		if !p.isSep && p.text != "" {
-			out = append(out, nameChunk{text: p.text, index: i})
+			out = append(out, nameChunk{text: p.text, index: i, ampGroup: groupOf[i]})
 		}
 	}
 	return out
 }
 
-// stripChunks 从文件名中剔除命中的歌手片段及其紧邻的一个分隔符，保留剩余部分的原始排版
+// stripChunks 从文件名中剔除命中的歌手片段及其紧邻的一个分隔符，保留剩余部分的原始排版。
+// 命中 & 歌手组中任意一个成员时，整组一并剔除，避免把同组其他歌手留在歌名里。
 func stripChunks(parts []titlePart, remove map[int]bool) string {
-	del := make([]bool, len(parts))
+	chunks := titleChunks(parts)
+	chunkByIndex := map[int]nameChunk{}
+	for _, c := range chunks {
+		chunkByIndex[c.index] = c
+	}
+	delChunk := map[int]bool{}
 	for idx := range remove {
-		if idx < 0 || idx >= len(parts) || parts[idx].isSep {
+		c, ok := chunkByIndex[idx]
+		if !ok {
 			continue
 		}
-		del[idx] = true
-		if idx+1 < len(parts) && parts[idx+1].isSep {
-			del[idx+1] = true
-		} else if idx-1 >= 0 && parts[idx-1].isSep {
-			del[idx-1] = true
+		for _, other := range chunks {
+			if other.index == idx || (c.ampGroup > 0 && other.ampGroup == c.ampGroup) {
+				delChunk[other.index] = true
+			}
 		}
+	}
+	del := make([]bool, len(parts))
+	for idx := range delChunk {
+		del[idx] = true
+	}
+	// 组内 & 分隔符一并删除
+	for i, p := range parts {
+		if p.isAmp && i > 0 && i+1 < len(parts) && del[i-1] && del[i+1] {
+			del[i] = true
+		}
+	}
+	// 每个删除块两端各去掉紧邻的一个普通分隔符
+	for start := 0; start < len(parts); {
+		if !del[start] {
+			start++
+			continue
+		}
+		end := start
+		for end+1 < len(parts) && del[end+1] {
+			end++
+		}
+		if start-1 >= 0 && parts[start-1].isSep && !parts[start-1].isAmp {
+			del[start-1] = true
+		}
+		if end+1 < len(parts) && parts[end+1].isSep && !parts[end+1].isAmp {
+			del[end+1] = true
+		}
+		start = end + 1
 	}
 	var b strings.Builder
 	for i, p := range parts {
@@ -143,7 +214,7 @@ var nonArtistWords = map[string]bool{
 	"me": true, "we": true, "us": true, "it": true, "is": true, "not": true,
 	"no": true, "yes": true, "ok": true, "okay": true, "hey": true, "hello": true,
 	"and": true, "or": true, "but": true, "for": true, "with": true, "feat": true,
-	"ft": true, "of": true, "in": true, "on": true, "at": true, "to": true,
+	"ft": true, "vs": true, "duet": true, "of": true, "in": true, "on": true, "at": true, "to": true,
 	"all": true, "one": true, "two": true, "three": true, "again": true,
 	"forever": true, "tonight": true, "today": true, "yesterday": true, "tomorrow": true,
 	"star": true, "stars": true, "moon": true, "sun": true, "rain": true, "sky": true,
@@ -296,6 +367,29 @@ func looksLikePersonName(s string) bool {
 	return commonChineseSurnames[rs[0]]
 }
 
+// resolveAmpGroup 为「A&B」歌手组中尚未入库的成员创建歌手并关联，
+// 使合唱文件名拆成多个独立歌手，而不是把整串当成一个歌手名
+func (s *Scanner) resolveAmpGroup(chunks []nameChunk, idx *artistIndex, addArtist func(int64), remove map[int]bool) {
+	for _, c := range chunks {
+		if c.ampGroup == 0 || !validInferToken(c.text) {
+			continue
+		}
+		if _, ok := idx.lookup(c.text); ok {
+			continue
+		}
+		a, err := s.store.GetOrCreateArtist(c.text)
+		if err != nil {
+			continue
+		}
+		idx.exact[c.text] = a
+		if key := model.NormalizeArtist(c.text); key != "" {
+			idx.norm[key] = a
+		}
+		addArtist(a.ID)
+		remove[c.index] = true
+	}
+}
+
 type inferCandidate struct {
 	rel    string
 	stem   string
@@ -365,6 +459,7 @@ func (s *Scanner) planNewFiles(files []pendingFile) (map[string]ImportMeta, erro
 					}
 				}
 			}
+			s.resolveAmpGroup(chunks, idx, addArtist, remove)
 			title := stripChunks(parts, remove)
 			if title == "" {
 				title = stem
@@ -387,6 +482,7 @@ func (s *Scanner) planNewFiles(files []pendingFile) (map[string]ImportMeta, erro
 				remove[c.index] = true
 			}
 		}
+		s.resolveAmpGroup(chunks, idx, addArtist, remove)
 		if len(ids) > 0 {
 			title := stripChunks(parts, remove)
 			if title == "" {
@@ -474,6 +570,14 @@ func (s *Scanner) inferNewArtists(items []*inferCandidate) map[string][]int64 {
 	for text, n := range counts {
 		if n >= 2 {
 			canonicalSet[text] = true
+		}
+	}
+	// 文件名开头由 & 连接的歌手组，即使只出现一次也各自建为独立歌手
+	for _, it := range items {
+		for _, c := range it.chunks {
+			if c.ampGroup > 0 && validInferToken(c.text) {
+				canonicalSet[c.text] = true
+			}
 		}
 	}
 	// 计数为 1 时，文件名首段若像人名（如「李亮 - 太挑剔」），也自动创建并关联

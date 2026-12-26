@@ -7,6 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	_ "image/gif
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,9 +19,19 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 )
 
-const defaultSearchBase = "https://music.163.com"
+const (
+	defaultSearchBase = "https://music.163.com"
+	avatarSize        = 120
+	// 下载上限放宽到 64MB：允许大于 8MB 的原图，只在内存中解码压缩，不落盘保存源文件
+	maxDownloadBytes = 64 << 20
+	// 解码前限制像素总量，防止超大尺寸图片耗尽内存
+	maxImagePixels = 40_000_000
+)
 
 var (
 	ErrNotFound = errors.New("未找到完全匹配的艺人")
@@ -132,22 +147,42 @@ func allowedImageHost(raw string) bool {
 	return host == "music.126.net" || strings.HasSuffix(host, ".music.126.net")
 }
 
-func detectImageExt(b []byte) string {
-	switch {
-	case len(b) >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff:
-		return ".jpg"
-	case len(b) >= 8 && bytes.Equal(b[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
-		return ".png"
-	case len(b) >= 6 && (string(b[:6]) == "GIF87a" || string(b[:6]) == "GIF89a"):
-		return ".gif"
-	case len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP":
-		return ".webp"
-	default:
-		return ""
+// compressAvatar 把下载内容解码后居中裁剪并压缩为 120x120 JPEG，透明区域铺白底
+func compressAvatar(data []byte) ([]byte, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, ErrBadImage
 	}
+	if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return nil, errors.New("图片尺寸过大")
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, ErrBadImage
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	side := w
+	if h < side {
+		side = h
+	}
+	x0 := b.Min.X + (w-side)/2
+	y0 := b.Min.Y + (h-side)/2
+	crop := image.Rect(x0, y0, x0+side, y0+side)
+
+	dst := image.NewRGBA(image.Rect(0, 0, avatarSize, avatarSize))
+	draw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
+	draw.CatmullRom.Scale(dst, dst.Bounds(), src, crop, draw.Over, nil)
+
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 82}); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
-// Download 下载头像到 uploadDir，返回形如 <urlPrefix>/artist_xxx.jpg 的本地路径
+// Download 下载头像并在内存中压缩为 120x120 JPEG 后写入 uploadDir，
+// 源文件不落盘；返回形如 <urlPrefix>/artist_xxx.jpg 的本地路径
 func (c *Client) Download(ctx context.Context, picURL, uploadDir, urlPrefix, prefix string) (string, error) {
 	picURL = strings.TrimSpace(picURL)
 	if !allowedImageHost(picURL) {
@@ -168,22 +203,20 @@ func (c *Client) Download(ctx context.Context, picURL, uploadDir, urlPrefix, pre
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("图片下载返回 %d", resp.StatusCode)
 	}
-	const maxBytes = 8 << 20
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadBytes+1))
 	if err != nil {
 		return "", err
 	}
-	if len(data) > maxBytes {
-		return "", errors.New("图片超过 8MB 上限")
+	if len(data) > maxDownloadBytes {
+		return "", errors.New("图片超过 64MB 上限")
 	}
-	ext := detectImageExt(data)
-	if ext == "" {
-		return "", ErrBadImage
+	data, err = compressAvatar(data)
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
 		return "", err
 	}
-	ext = strings.ToLower(ext)
 	safePrefix := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
 			return r
@@ -193,7 +226,7 @@ func (c *Client) Download(ctx context.Context, picURL, uploadDir, urlPrefix, pre
 	if safePrefix == "" {
 		safePrefix = "id"
 	}
-	name := fmt.Sprintf("artist_%s_%d%s", safePrefix, time.Now().UnixNano(), ext)
+	name := fmt.Sprintf("artist_%s_%d.jpg", safePrefix, time.Now().UnixNano())
 	dst := filepath.Join(uploadDir, name)
 	tmp := dst + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {

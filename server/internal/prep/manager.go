@@ -297,8 +297,23 @@ func (m *Manager) prepare(song model.Song) (Prepared, error) {
 	durStr := strconv.FormatFloat(duration, 'f', 2, 64)
 
 	// 背景视频由大屏直接循环播放原始文件，此处只处理MV画面与音频，避免额外视频转码耗时
-	args := m.ffmpegArgs(song, abs, probe, durStr)
-	if err := m.runFFmpeg(tmp, args); err != nil {
+	// 优先无损 copy；若源 H.264 码流有异常 NAL 导致封装失败，自动降级为 libx264 重编码
+	useCopy := canCopyVideo(song, probe)
+	args := m.ffmpegArgs(song, abs, probe, durStr, !useCopy)
+	attempts := 2
+	if useCopy {
+		attempts = 1 // copy 失败直接走重编码兜底，不浪费重试
+	}
+	err = m.runFFmpeg(tmp, args, attempts)
+	if err != nil && useCopy {
+		_ = os.RemoveAll(tmp)
+		if mkErr := os.MkdirAll(tmp, 0o755); mkErr != nil {
+			return Prepared{}, mkErr
+		}
+		args = m.ffmpegArgs(song, abs, probe, durStr, true)
+		err = m.runFFmpeg(tmp, args, 2)
+	}
+	if err != nil {
 		return Prepared{}, fmt.Errorf("hls: %w", err)
 	}
 
@@ -327,9 +342,19 @@ func (m *Manager) prepare(song model.Song) (Prepared, error) {
 	}, nil
 }
 
+// canCopyVideo 判断源视频是否满足无损 copy 到 HLS 的条件
+func canCopyVideo(song model.Song, probe ffmpeg.ProbeResult) bool {
+	if song.MediaType != "video" || probe.VideoStream == nil {
+		return false
+	}
+	vs := probe.VideoStream
+	return vs.CodecName == "h264" && vs.Width <= 1280 && vs.Height <= 720 &&
+		(vs.PixFmt == "yuv420p" || vs.PixFmt == "")
+}
+
 // ffmpegArgs 构造单次 ffmpeg 命令：同时输出画面与两条音轨，共享同一解码时钟，
 // 保证音画严格对齐，且 hls.js 切换音轨时无需重载视频流（不黑屏、不闪烁）
-func (m *Manager) ffmpegArgs(song model.Song, abs string, probe ffmpeg.ProbeResult, durStr string) []string {
+func (m *Manager) ffmpegArgs(song model.Song, abs string, probe ffmpeg.ProbeResult, durStr string, forceReencode bool) []string {
 	isVideo := song.MediaType == "video" && probe.VideoStream != nil
 	args := []string{"-y"}
 	if isVideo {
@@ -342,10 +367,7 @@ func (m *Manager) ffmpegArgs(song model.Song, abs string, probe ffmpeg.ProbeResu
 
 	var videoCodec []string
 	if isVideo {
-		vs := probe.VideoStream
-		copyCodec := vs.CodecName == "h264" && vs.Width <= 1280 && vs.Height <= 720 &&
-			(vs.PixFmt == "yuv420p" || vs.PixFmt == "")
-		if copyCodec {
+		if !forceReencode && canCopyVideo(song, probe) {
 			videoCodec = []string{"-c:v", "copy"}
 		} else {
 			videoCodec = []string{"-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-profile:v", "main",
@@ -446,10 +468,10 @@ func hlsArgs(segPattern, playlist string) []string {
 	}
 }
 
-func (m *Manager) runFFmpeg(workDir string, args []string) error {
+func (m *Manager) runFFmpeg(workDir string, args []string, attempts int) error {
 	var out []byte
 	var err error
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
 		// 每次尝试前确保工作目录存在（目录被外部清理时自动重建）
 		if err := os.MkdirAll(workDir, 0o755); err != nil {
 			return fmt.Errorf("mkdir %s: %w", workDir, err)

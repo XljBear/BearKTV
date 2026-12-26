@@ -46,6 +46,10 @@ func main() {
 	hooks := webhook.New(store)
 	ctrl.SetWebhook(hooks)
 	scanner := media.NewScanner(cfg, store)
+	// 修复历史数据中「A&B」被当成一个歌手或整串未关联的问题（幂等）
+	if err := scanner.RepairAmpArtists(); err != nil {
+		fmt.Fprintln(os.Stderr, "警告: 修复 & 合唱歌手失败:", err)
+	}
 	srv := api.New(cfg, store, authMgr, scanner, ctrl, hub)
 	srv.SetWebhook(hooks)
 
