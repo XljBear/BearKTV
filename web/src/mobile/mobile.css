@@ -400,6 +400,9 @@ button.disabled, button:disabled { opacity: .38; cursor: not-allowed; }
   background: linear-gradient(135deg, rgba(77,227,208,.12), rgba(20,26,50,.92));
   border-color: rgba(77,227,208,.28); }
 .fx-btn.special .fx-name { color: #c6fff6; }
+.fx-grid.list .fx-btn.special { display: flex; align-items: center; justify-content: center;
+  text-align: center; min-height: 56px; }
+.fx-grid.list .fx-btn.special .fx-name { padding-right: 0; font-size: 14px; }
 
 /* 点歌首页：KTV 大屏风格四大入口 */
 .m-header { padding-bottom: 12px; }

@@ -793,16 +793,13 @@ onUnmounted(() => {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
           返回
         </button>
-        <b>现场控制</b><span>点击执行控制指令</span>
+        <b>现场控制</b>
       </div>
       <div class="fx-grid list" v-if="customButtons.length">
         <button v-for="b in customButtons" :key="b.id" class="fx-btn special"
           :class="{ cooling: customCooldownLeft(b.id) > 0 }"
           :disabled="customCooldownLeft(b.id) > 0" @click="triggerCustomButton(b)">
           <span class="fx-name">{{ b.name }}</span>
-          <span class="fx-sub">{{ b.cooldown ? '冷却 ' + b.cooldown + ' 秒' : '点击执行 API 指令' }}</span>
-          <span class="fx-cd" v-if="customCooldownLeft(b.id) > 0">{{ customCooldownLeft(b.id) }}s</span>
-          <span class="fx-snd" v-else-if="b.cooldown">⏱</span>
         </button>
       </div>
       <div class="empty" v-else>暂无现场控制按钮，可在后台「现场控制」中添加</div>
