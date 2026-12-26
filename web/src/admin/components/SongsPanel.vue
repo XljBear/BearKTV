@@ -37,8 +37,24 @@ const artistActive = ref(0)
 const artistLimit = 200
 const creatingArtist = ref(false)
 
+// 一级菜单歌手列表：搜索 + 分页
+const artistKeyword = ref('')
+const artistPage = ref(1)
+const artistPageSize = 24
 const activeArtists = computed(() => artists.value.filter(a => a.song_count > 0))
 const otherArtists = computed(() => artists.value.filter(a => a.song_count === 0))
+const filteredActiveArtists = computed(() => {
+  const q = artistKeyword.value.trim().toLowerCase()
+  if (!q) return activeArtists.value
+  return activeArtists.value.filter(a =>
+    a.name.toLowerCase().includes(q) || (a.initial || '').toLowerCase().includes(q))
+})
+const artistPageCount = computed(() => Math.max(1, Math.ceil(filteredActiveArtists.value.length / artistPageSize)))
+const pagedActiveArtists = computed(() => {
+  const start = (artistPage.value - 1) * artistPageSize
+  return filteredActiveArtists.value.slice(start, start + artistPageSize)
+})
+watch(artistKeyword, () => { artistPage.value = 1 })
 const showTable = computed(() => view.value !== 'artists')
 const allPageSelected = computed(() => songs.value.length > 0 && songs.value.every(s => selectedIds.value.indexOf(s.id) >= 0))
 const somePageSelected = computed(() => songs.value.some(s => selectedIds.value.indexOf(s.id) >= 0))
@@ -96,6 +112,7 @@ async function loadArtists() {
     artists.value = await get<Artist[]>('/api/artists')
     const meta = await get<{ unassigned_song_count: number }>('/api/meta')
     unassignedCount.value = meta.unassigned_song_count || 0
+    if (artistPage.value > artistPageCount.value) artistPage.value = artistPageCount.value
   } catch (e: any) { emit('notify', e.message) }
 }
 
@@ -313,31 +330,40 @@ onMounted(refresh)
       </div>
     </div>
 
-    <!-- 一级菜单：按歌手浏览 -->
+    <!-- 一级菜单：未绑定歌手入口置顶 + 按歌手浏览（可搜索、分页） -->
     <template v-if="view === 'artists'">
       <div class="section-title" style="margin-bottom:12px">
-        <b>按歌手查看曲库</b><span>已关联歌手的曲目分类展示</span>
-      </div>
-      <div class="artist-grid" v-if="activeArtists.length">
-        <div class="artist-tile clickable" v-for="a in activeArtists" :key="a.id" @click="selectArtist(a)">
-          <img v-if="a.photo" :src="a.photo" :alt="a.name" />
-          <div class="fallback" v-else>{{ a.name ? a.name.slice(0, 1) : '?' }}</div>
-          <div class="name">{{ a.name }}</div>
-          <div class="meta">{{ a.song_count }} 首曲目 →</div>
-        </div>
-      </div>
-      <div class="card empty" v-else>暂无已关联歌手的曲目，可在下方查看未指定歌手的曲目或编辑歌曲指定歌手</div>
-
-      <div class="section-title" style="margin:22px 0 10px">
         <b>未指定歌手的曲目</b><span>{{ unassignedCount }} 首</span>
       </div>
-      <div class="card" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer"
+      <div class="card" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;border-color:rgba(245,196,107,.35)"
         @click="selectUnassigned">
         <div>
           <div style="font-weight:700">查看未指定歌手的曲目</div>
           <div class="hint">尚未设置有效歌手的歌曲集中在此处，可进入后逐首编辑指定歌手</div>
         </div>
         <span style="color:var(--gold);font-size:22px">→</span>
+      </div>
+
+      <div class="section-title" style="margin:22px 0 10px">
+        <b>按歌手查看曲库</b><span>已关联歌手的曲目分类展示</span>
+      </div>
+      <div class="toolbar" style="margin-bottom:12px">
+        <input v-model="artistKeyword" placeholder="搜索歌手名或拼音首字母，如 zjl / 周杰伦" style="width:280px" />
+        <span class="hint">共 {{ filteredActiveArtists.length }} 位歌手</span>
+      </div>
+      <div class="artist-grid" v-if="pagedActiveArtists.length">
+        <div class="artist-tile clickable" v-for="a in pagedActiveArtists" :key="a.id" @click="selectArtist(a)">
+          <img v-if="a.photo" :src="a.photo" :alt="a.name" />
+          <div class="fallback" v-else>{{ a.name ? a.name.slice(0, 1) : '?' }}</div>
+          <div class="name">{{ a.name }}</div>
+          <div class="meta">{{ a.song_count }} 首曲目 →</div>
+        </div>
+      </div>
+      <div class="card empty" v-else>{{ artistKeyword.trim() ? '没有匹配的歌手' : '暂无已关联歌手的曲目，可在上方查看未指定歌手的曲目或编辑歌曲指定歌手' }}</div>
+      <div class="pager" v-if="filteredActiveArtists.length > artistPageSize">
+        <button :disabled="artistPage <= 1" @click="artistPage--">上一页</button>
+        <span>第 {{ artistPage }} / {{ artistPageCount }} 页</span>
+        <button :disabled="artistPage >= artistPageCount" @click="artistPage++">下一页</button>
       </div>
 
       <div class="hint" v-if="otherArtists.length" style="margin-top:16px">

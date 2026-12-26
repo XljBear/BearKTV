@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	_ "image/gif
+	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"io"
