@@ -175,6 +175,67 @@ function isSongListView(): boolean {
   )
 }
 
+// 与浏览器历史同步：进入子页面压栈，后退键/手势返回上一页而不是直接离开点歌页
+interface KtvRoute {
+  tab: typeof tab.value
+  orderView: typeof orderView.value
+  artistId: number | null
+  artistName: string
+  queueView: typeof queueView.value
+}
+function currentRoute(): KtvRoute {
+  return {
+    tab: tab.value,
+    orderView: orderView.value,
+    artistId: activeArtist.value,
+    artistName: activeArtistName.value,
+    queueView: queueView.value
+  }
+}
+function sameRoute(a: KtvRoute, b: KtvRoute): boolean {
+  return a.tab === b.tab && a.orderView === b.orderView &&
+    a.artistId === b.artistId && a.queueView === b.queueView
+}
+function pushRoute(): void {
+  const st = history.state
+  const route = currentRoute()
+  if (st && st.ktv && sameRoute(st.route, route)) return
+  const depth = st && st.ktv ? Number(st.depth || 0) + 1 : 1
+  history.pushState({ ktv: true, depth, route }, '', location.href)
+}
+function applyRoute(r: KtvRoute): void {
+  const prevTab = tab.value
+  tab.value = r.tab
+  orderView.value = r.orderView
+  activeArtist.value = r.artistId
+  activeArtistName.value = r.artistName
+  queueView.value = r.queueView
+  keyword.value = ''
+  activeInitial.value = ''
+  activeLanguage.value = ''
+  showMoreFilters.value = false
+  if (tab.value === 'queue' && prevTab !== 'queue') loadOrderHistory()
+  if (tab.value === 'order') {
+    if (isSongListView()) loadSongList(true)
+    else if (orderView.value === 'artist' && activeArtist.value === null) {
+      artistKeyword.value = ''
+      loadArtists()
+    }
+  }
+  scrollTop()
+}
+function onPopState(e: PopStateEvent): void {
+  const st = e.state
+  if (st && st.ktv && st.route) applyRoute(st.route as KtvRoute)
+}
+function goBack(fallback: () => void): void {
+  const st = history.state
+  if (st && st.ktv && Number(st.depth || 0) > 0) history.back()
+  else fallback()
+}
+function goRemote(): void { goBack(() => switchTab('remote')) }
+function goOrder(): void { goBack(() => switchTab('order')) }
+
 function switchTab(t: typeof tab.value): void {
   tab.value = t
   if (t === 'queue') loadOrderHistory()
@@ -184,6 +245,7 @@ function switchTab(t: typeof tab.value): void {
     activeArtistName.value = ''
     keyword.value = ''
   }
+  pushRoute()
   scrollTop()
 }
 
@@ -232,6 +294,7 @@ async function loadOrderHistory() {
 function pickQueueView(v: typeof queueView.value) {
   queueView.value = v
   if (v === 'history') loadOrderHistory()
+  pushRoute()
   scrollTop()
 }
 
@@ -289,6 +352,7 @@ function openView(v: typeof orderView.value) {
   activeInitial.value = ''
   activeLanguage.value = ''
   showMoreFilters.value = false
+  pushRoute()
   scrollTop()
   if (v === 'hot' || v === 'new' || v === 'search') loadSongList(true)
   else if (v === 'artist') { artistKeyword.value = ''; loadArtists() }
@@ -297,18 +361,13 @@ function openView(v: typeof orderView.value) {
 function openArtistSongs(a: Artist) {
   activeArtist.value = a.id
   activeArtistName.value = a.name
+  pushRoute()
   scrollTop()
   loadSongList(true)
 }
 
 function goOrderHome() {
-  if (orderView.value === 'artist' && activeArtist.value !== null) {
-    activeArtist.value = null
-    activeArtistName.value = ''
-    scrollTop()
-    return
-  }
-  openView('home')
+  goBack(() => openView('home'))
 }
 
 function pickGender(g: typeof artistGender.value) {
@@ -471,6 +530,8 @@ function genderText(g: string): string {
 }
 
 onMounted(() => {
+  history.replaceState({ ktv: true, depth: 0, route: currentRoute() }, '', location.href)
+  window.addEventListener('popstate', onPopState)
   loadArtists()
   loadState()
   connectWS()
@@ -481,6 +542,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('popstate', onPopState)
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('resize', syncHeaderHeight)
   if (socket) socket.close()
@@ -678,7 +740,7 @@ onUnmounted(() => {
     <!-- 已点列表：微信群聊界面 -->
     <main class="content chat-room" v-if="tab === 'queue'">
       <div class="wx-bar">
-        <button class="wx-back" @click="switchTab('order')">‹ 点歌</button>
+        <button class="wx-back" @click="goOrder">‹ 点歌</button>
         <div class="wx-bar-title">
           <b>{{ queueView === 'current' ? '包厢点歌群' : '历史记录' }}</b>
           <span>({{ queueView === 'current' ? queue.length : orderHistory.length }})</span>
@@ -767,7 +829,7 @@ onUnmounted(() => {
     <!-- 互动按钮列表 -->
     <main class="content" v-if="tab === 'interaction'">
       <div class="subpage-head">
-        <button class="subpage-back" @click="switchTab('remote')">
+        <button class="subpage-back" @click="goRemote">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
           返回
         </button>
@@ -789,7 +851,7 @@ onUnmounted(() => {
     <!-- 现场控制按钮列表 -->
     <main class="content" v-if="tab === 'special'">
       <div class="subpage-head">
-        <button class="subpage-back" @click="switchTab('remote')">
+        <button class="subpage-back" @click="goRemote">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>
           返回
         </button>
